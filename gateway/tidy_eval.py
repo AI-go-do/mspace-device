@@ -148,9 +148,8 @@ def judge(before, after, find, room_items=None, desk=None, labeler=None, clock=t
         # VLM_MARKS (2단계 확인): 1단계(YOLO·책상 비교)가 친 동그라미마다 그 자리만 잘라 VLM에게 다시 묻는다
         votes = []
         for box in marks:
-            ask = vlm.ask_circled if str(vlm.marks) == "2" else vlm.ask_mark
             shown = vlm_check.touching(box, changes) if str(vlm.marks) == "3" else box  # 3: 겹치는 달라진 곳까지
-            new_item, mark_seconds, yes = ask(before, after, shown)
+            new_item, mark_seconds, yes = vlm.ask_mark(before, after, shown)
             votes.append((box, new_item, yes))
             seconds += mark_seconds
         check["markStatus"] = check["status"]

@@ -457,3 +457,38 @@ def test_marks_2_asks_the_whole_photo_with_a_red_circle():
     check, _ = te.judge(frame(0), frame(1), find, vlm=vc.VlmCheck("http://x", rule="or", send=send, marks="2"))
     assert check["markCleared"] and check["status"] == "CLEAN"
     assert vc.CIRCLE_PROMPT in json.dumps(calls[0])
+
+
+def test_touching_grows_box_to_overlapping_changes_only():
+    """VLM_MARKS=3: 동그라미와 겹치는 '달라진 곳'까지 넓힌다. 안 겹치는 곳은 그대로 (11/15 1차 044)."""
+    box = (1024, 274, 41, 98)
+    assert vc.touching(box, [(804, 228, 297, 288)]) == (804, 228, 297, 288)
+    assert vc.touching(box, [(0, 0, 50, 50)]) == box
+    assert vc.touching(box, None) == box
+    assert vc.touching((10, 10, 20, 20), [(25, 25, 20, 20)]) == (10, 10, 35, 35)
+
+
+
+def test_marks_3_crops_the_change_the_circle_sits_in():
+    """VLM_MARKS=3: 같은 '잘라 묻기'인데 자를 상자만 겹치는 달라진 곳까지 넓힌다."""
+    import cv2
+    from desk_diff import DeskCompare
+    before = np.full((720, 1280, 3), 200, np.uint8)
+    after = before.copy()
+    cv2.rectangle(after, (600, 400), (700, 480), (20, 20, 20), -1)
+    cup = Detection("bottle", 0.4, (650, 420, 20, 40))
+    find = lambda f: [cup] if f[430, 660, 0] == 20 else []
+    for marks, bigger in (("1", False), ("3", True)):
+        send, _ = answers(("NO", 0.1), ("NO", 0.05), ("NO", 0.1), ("NO", 0.05))
+        vlm = vc.VlmCheck("http://x", rule="or", send=send, marks=marks)
+        shown, real = [], vlm.ask_mark
+        vlm.ask_mark = lambda b, a, box, real=real, shown=shown: (shown.append(box), real(b, a, box))[1]
+        check, _ = te.judge(before, after, find, desk=DeskCompare((0, 0, 1, 1), light="ssim", move=True), vlm=vlm)
+        assert (cup.box in shown) is not bigger
+        assert any(w >= 100 and h >= 80 for _, _, w, h in shown) is bigger or marks == "1"
+        assert check["markCleared"] and check["status"] == "CLEAN"
+
+
+def test_marks_setting_accepts_3(monkeypatch):
+    monkeypatch.setattr(vc, "model_name", lambda url, timeout=10: "m")
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "3"}).marks == "3"

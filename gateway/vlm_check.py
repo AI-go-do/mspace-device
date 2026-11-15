@@ -271,6 +271,9 @@ def from_env(env):
         return None
     if not is_local(url):
         raise ValueError(f"VLM_URL은 젯슨 안(127.0.0.1)만 돼요. 사진이 밖으로 나가지 않게 멈춰요: {url}")
+    marks = (env.get("VLM_MARKS") or "").strip()
+    if marks and marks not in ("1", "3"):  # 오타·뺀 값(2)이 조용히 꺼지면 채점 설정 실수를 모른다 (#87 리뷰)
+        raise ValueError(f"VLM_MARKS는 1 또는 3이에요 (끄려면 비워요): {marks!r}")
     return VlmCheck(url, rule=(env.get("VLM_RULE") or "or").strip().lower(),
                     side=int(env.get("VLM_SIDE") or SIDE), eq=env.get("VLM_EQ") == "1",
-                    cache=(env.get("VLM_CACHE") or None), marks=(env.get("VLM_MARKS") or "").strip() if env.get("VLM_MARKS") in ("1", "3") else False)
+                    cache=(env.get("VLM_CACHE") or None), marks=marks or False)

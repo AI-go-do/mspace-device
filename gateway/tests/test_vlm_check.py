@@ -420,7 +420,11 @@ def test_mark_crop_stays_inside_and_is_big_enough():
 def test_marks_setting_comes_from_env(monkeypatch):
     monkeypatch.setattr(vc, "model_name", lambda url, timeout=10: "m")
     assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "1"}).marks == "1"
-    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "2"}).marks is False  # 동그라미 그려 묻기는 11/14 결과가 나빠 뺌
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": " 3 "}).marks == "3"
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": ""}).marks is False
+    for bad in ("2", "x"):  # 2(동그라미 그려 묻기)는 11/14 결과가 나빠 뺌. 모르는 값은 조용히 끄지 않고 멈춘다
+        with pytest.raises(ValueError):
+            vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": bad})
     assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091"}).marks is False
     assert "VLM_MARKS=1" in te.candidate_name({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "1"})
 

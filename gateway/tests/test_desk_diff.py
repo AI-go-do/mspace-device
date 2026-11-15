@@ -180,8 +180,8 @@ def test_moved_chair_is_not_trash():
     assert check["status"] == "CLEAN" and check["trash"] == {}  # 의자 자리 바뀜은 정리 대상이 아님
 
 
-def test_desk_skips_things_the_model_already_counted_and_moved_room_items():
-    w = RoomWatcher(1, desk=DeskCompare(AREA), room_items={"remote": 1})
+def test_desk_skips_things_the_model_already_counted_and_moved_items():
+    w = RoomWatcher(1, desk=DeskCompare(AREA))
     phone = Detection("cell phone", 0.7, (900, 400, 40, 80))
     check = visit(w, [phone], desk(PHONE))
     assert check["leftItems"] == {"cell phone": 1} and check["trash"] == {}  # 두 번 세지 않음
@@ -440,14 +440,14 @@ def test_move_does_not_count_a_flipped_remote_seen_as_laptop():
     def find(frame):
         return [remote] if frame is before else [laptop]
 
-    check, _ = tidy_eval.judge(before, after, find, room_items={"remote": 1}, desk=DeskCompare(AREA, light="ssim", move=True))
+    check, _ = tidy_eval.judge(before, after, find, desk=DeskCompare(AREA, light="ssim", move=True))
     assert check["status"] == "CLEAN"
-    check, _ = tidy_eval.judge(before, after, find, room_items={"remote": 1}, desk=DeskCompare(AREA, light="ssim"))
+    check, _ = tidy_eval.judge(before, after, find, desk=DeskCompare(AREA, light="ssim"))
     assert check["leftItems"] == {"laptop": 1}  # 끄면 지금처럼 잘못 신고
     phone = Detection("cell phone", 0.7, (900, 400, 40, 80))
     check, _ = tidy_eval.judge(before, desk(FLIPPED_REMOTE, PHONE, noise=6),
                                lambda f: [remote] if f is before else [laptop, phone],
-                               room_items={"remote": 1}, desk=DeskCompare(AREA, light="ssim", move=True))
+                               desk=DeskCompare(AREA, light="ssim", move=True))
     assert check["leftItems"] == {"cell phone": 1}  # 새로 둔 휴대폰은 그대로
 
 
@@ -548,7 +548,7 @@ def test_partial_compare_does_not_drop_renamed_things():
         return [remote] if frame is before else [laptop]
 
     d = DeskCompare(AREA, light="ssim", move=True, keep_small=0.05)
-    check, _ = tidy_eval.judge(before, after, find, room_items={"remote": 1}, desk=d)
+    check, _ = tidy_eval.judge(before, after, find, desk=d)
     assert d.partial and check["leftItems"] == {"laptop": 1}
 
 
@@ -589,7 +589,7 @@ def test_desk_finds_are_circled_on_the_photo_but_moved_room_things_are_not():
     assert len(centers) == 2
     for (cx, cy), (x, y, bw, bh, _) in zip(centers, sorted([PHONE, PAPER])):
         assert abs(cx - (x + bw / 2)) < 30 and abs(cy - (y + bh / 2)) < 30
-    w = RoomWatcher(1, desk=DeskCompare(AREA, light="ssim", move=True), room_items={"remote": 1})
+    w = RoomWatcher(1, desk=DeskCompare(AREA, light="ssim", move=True))
     remote = Detection("remote", 0.8, (700, 700, 45, 30))
     phone = Detection("cell phone", 0.7, (900, 400, 40, 80))
     t = 0

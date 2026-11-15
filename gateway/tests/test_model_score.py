@@ -5,10 +5,10 @@ import model_score
 from room_camera import tidy_body
 
 GATEWAY_ENV = {"PORT": "x", "YOLO_MODEL": "gateway/yolov8s.onnx", "DESK_AREA": "0.25,0.22,0.64,0.83", "DESK_PHOTO": "1",
-               "DESK_LIGHT": "ssim", "DESK_THRESH": "25", "DESK_MOVE": "1", "ROOM_ITEMS": "remote:1",
+               "DESK_LIGHT": "ssim", "DESK_THRESH": "25", "DESK_MOVE": "1",
                "VLM_URL": "http://127.0.0.1:8091"}
 WINNER = ("YOLO_MODEL=/home/suyeon/models/yolov8s.onnx DESK_PHOTO=1 DESK_AREA=0.25,0.22,0.64,0.83 DESK_LIGHT=ssim "
-          "DESK_THRESH=25 DESK_MOVE=1 ROOM_ITEMS=remote:1 VLM_NAME=qwen VLM_RULE=or")
+          "DESK_THRESH=25 DESK_MOVE=1 VLM_NAME=qwen VLM_RULE=or")
 
 
 def write(tmp_path, *records):
@@ -39,6 +39,13 @@ def test_finds_latest_score_of_the_same_setup(tmp_path):
     assert score == {"setup": WINNER, "accuracy": 0.8723, "cases": 47, "secondsPerPhoto": 33.46,
                      "measuredAt": "2026-11-12T10:16:00+09:00", "presence": None}  # 옛 줄엔 경우별 결과가 없음
     assert "87.2%" in model_score.describe(score)
+
+
+def test_scores_measured_with_room_items_are_not_used(tmp_path):
+    """11/15 방 등록 삭제: 방 비품(ROOM_ITEMS)을 넣고 잰 옛 점수는 지금 설정과 달라 쓰지 않는다."""
+    path = write(tmp_path, record(WINNER, 0.8723, "2026-11-12T10:16:00+09:00"),
+                 record(WINNER + " ROOM_ITEMS=remote:1", 0.99, "2026-11-12T11:00:00+09:00"))
+    assert find(GATEWAY_ENV, path)["accuracy"] == 0.8723
 
 
 def test_bad_numbers_keep_the_last_good_score(tmp_path):

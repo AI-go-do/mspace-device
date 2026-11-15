@@ -74,7 +74,7 @@ def test_remote_also_seen_as_phone_is_not_left_phone():
     """방 비품 리모컨에 "휴대폰" 이름이 같이 붙어도 "휴대폰 두고 감"으로 알리지 않는다."""
     remote = Detection("remote", 0.65, (621, 461, 59, 55))
     phone = Detection("cell phone", 0.33, (620, 461, 59, 56))
-    w = RoomWatcher(1, room_items={"remote": 1})
+    w = RoomWatcher(1)
     w.update([remote], now=0)
     for t in range(1, 6):
         w.update([person()], now=t)
@@ -316,12 +316,13 @@ def test_moved_item_is_not_new():
     assert [c["status"] for c in checks if c] == ["CLEAN"]
 
 
-def test_room_items_zero_or_up_to_n_is_fine():
-    """방 비품 리모컨 1개: 바구니에 넣어 안 보여도(0), 책상에 나와 있어도(1) 괜찮고, 2개면 1개만 잡는다."""
-    for seen, expected in [([], "CLEAN"), ([thing("remote")], "CLEAN"),
-                           ([thing("remote"), thing("remote", 600, 600)], "LEFT_ITEMS")]:
-        w = RoomWatcher(1, room_items={"remote": 1})
-        w.update([], now=0)  # 기준: 리모컨이 바구니 안이라 안 보임
+def test_only_items_more_than_before_count():
+    """방 비품 설정은 없다 (11/15 방 등록 삭제). 입실 전보다 늘어난 것만 세고, 줄어든 것은 괜찮다."""
+    for before, seen, expected in [([thing("remote")], [], "CLEAN"),
+                                   ([thing("remote")], [thing("remote", 600, 600)], "CLEAN"),
+                                   ([], [thing("remote")], "LEFT_ITEMS")]:
+        w = RoomWatcher(1)
+        w.update(before, now=0)
         for t in range(1, 6):
             w.update([person()], now=t)
         checks = [c for c in (w.update(seen, now=6 + i)[1] for i in range(EMPTY_CHECK_SEC + 5)) if c]
@@ -330,11 +331,9 @@ def test_room_items_zero_or_up_to_n_is_fine():
             assert checks[0]["leftItems"] == {"remote": 1}
 
 
-def test_parse_room_items():
-    assert gateway.parse_room_items("remote:1, book:3") == {"remote": 1, "book": 3}
-    assert gateway.parse_room_items("remote, :2, cup:x, ") == {}
-    assert gateway.load_config({"ROOM_ITEMS": "remote:1"}).room_items == {"remote": 1}
-    assert gateway.load_config({}).room_items == {}
+def test_room_items_setting_is_gone():
+    assert not hasattr(gateway.load_config({"ROOM_ITEMS": "remote:1"}), "room_items")
+    assert not hasattr(gateway.load_config({}), "room_profile")
 
 
 def visit_then_checkout(w, after, checkout_at=None, t0=0):
@@ -817,7 +816,7 @@ def test_start_room_camera(monkeypatch):
     monkeypatch.setattr(room_camera, "open_camera", lambda dev: "cam")
 
     def fake_run(watcher, cam, detector, push, pir_now, on_frame=None, preview=None, send_check=None,
-                 send_photo=None, register=None):
+                 send_photo=None):
         gateway.LAST_PIR[3] = (1, gateway.time.monotonic())
         on_frame()
         called.update(room=watcher.room_id, cam=cam, check=watcher.check_objects, pir=pir_now(),
@@ -842,7 +841,7 @@ def test_start_room_camera_uses_checkout_mode_when_sending(monkeypatch):
     monkeypatch.setattr(gateway.CheckoutPoller, "start", lambda self: polled.append(self.url) or self)
 
     def fake_run(watcher, cam, detector, push, pir_now, on_frame=None, preview=None, send_check=None,
-                 send_photo=None, register=None):
+                 send_photo=None):
         called.update(checkout=watcher.on_checkout, send=send_check is not None)
 
     monkeypatch.setattr(room_camera, "run_room_camera", fake_run)
@@ -1187,11 +1186,11 @@ def test_baseline_survives_restart(tmp_path, capsys):
     assert run_visit(again, [thing("remote"), thing("cup", 400, 400)], start=100)["trash"] == {"cup": 1}
 
 
-def test_clean_check_widens_baseline_file(tmp_path):
+def test_clean_check_keeps_baseline_file(tmp_path):
     path = str(tmp_path / "base.json")
-    w = RoomWatcher(1, baseline_path=path, room_items={"remote": 1})
-    w.update([], now=0)  # 리모컨이 바구니에 있을 때 찍은 기준
-    assert run_visit(w, [thing("remote")], start=100)["status"] == "CLEAN"
+    w = RoomWatcher(1, baseline_path=path)
+    w.update([thing("remote")], now=0)
+    assert run_visit(w, [], start=100)["status"] == "CLEAN"  # 줄어든 건 기준에서 빼지 않는다
     with open(path) as f:
         assert json.load(f)["objects"] == {"remote": 1}
 
@@ -1540,7 +1539,7 @@ def test_start_room_camera_turns_on_photo_sender(monkeypatch):
     monkeypatch.setattr(gateway.CheckoutPoller, "start", lambda self: self)
 
     def fake_run(watcher, cam, detector, push, pir_now, on_frame=None, preview=None, send_check=None,
-                 send_photo=None, register=None):
+                 send_photo=None):
         called.update(photos=watcher.photos, send=send_photo is not None)
 
     monkeypatch.setattr(room_camera, "run_room_camera", fake_run)

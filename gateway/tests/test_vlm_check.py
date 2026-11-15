@@ -364,3 +364,122 @@ def test_yes_probability_from_first_token():
 def test_ask_jpeg_returns_yes_probability(tmp_path):
     vlm = vc.VlmCheck("http://x", send=lambda url, body: ("YES", 0.97), clock=iter([0.0, 2.0]).__next__)
     assert vlm.ask_jpeg(b"a", b"b") == (True, 2.0, 0.97)
+
+
+# ---------- 2단계 확인 (VLM_MARKS, 11/14 수연) ----------
+
+def answers(*replies):
+    """물을 때마다 차례로 답한다. 무엇을 물었는지(본문)는 calls에 남긴다."""
+    calls, it = [], iter(replies)
+
+    def send(url, body):
+        calls.append(body)
+        return next(it)
+    return send, calls
+
+
+def test_marks_ask_each_circle_and_clear_when_vlm_says_nothing_new():
+    phone = Detection("cell phone", 0.9, (100, 100, 40, 60))
+    find = lambda f: [phone] if f[0, 0, 0] == 1 else []
+    send, calls = answers(("NO", 0.1), ("NO", 0.05))  # 동그라미 자리: 없음 → 사진 전체: 없음
+    vlm = vc.VlmCheck("http://x", rule="or", send=send, marks=True)
+    check, _ = te.judge(frame(0), frame(1), find, vlm=vlm)
+    assert check["markStatus"] == "LEFT_ITEMS" and check["markCleared"]
+    assert check["status"] == "CLEAN" and check["leftItems"] == {}
+    assert check["markVotes"] == [{"box": [100, 100, 40, 60], "new": False, "yes": 0.1}]
+    assert vc.MARK_PROMPT in json.dumps(calls[0]) and vc.PROMPT in json.dumps(calls[1])
+
+
+def test_marks_keep_a_circle_vlm_confirms_or_does_not_understand():
+    phone = Detection("cell phone", 0.9, (100, 100, 40, 60))
+    find = lambda f: [phone] if f[0, 0, 0] == 1 else []
+    for reply in (("YES", 0.9), ("hmm", None)):
+        send, _ = answers(reply, ("NO", 0.05))
+        check, _ = te.judge(frame(0), frame(1), find, vlm=vc.VlmCheck("http://x", rule="or", send=send, marks=True))
+        assert check["status"] == "LEFT_ITEMS" and not check.get("markCleared")
+
+
+def test_marks_off_by_default_and_clean_rooms_are_not_asked_again():
+    phone = Detection("cell phone", 0.9, (100, 100, 40, 60))
+    find = lambda f: [phone] if f[0, 0, 0] == 1 else []
+    send, calls = answers(("NO", 0.05))
+    check, _ = te.judge(frame(0), frame(1), find, vlm=vc.VlmCheck("http://x", rule="or", send=send))
+    assert check["status"] == "LEFT_ITEMS" and "markVotes" not in check and len(calls) == 1
+    send, calls = answers(("NO", 0.05))
+    check, _ = te.judge(frame(0), frame(0), lambda f: [], vlm=vc.VlmCheck("http://x", rule="or", send=send, marks=True))
+    assert check["status"] == "CLEAN" and len(calls) == 1  # 동그라미가 없으면 사진 전체만 묻는다
+
+
+def test_mark_crop_stays_inside_and_is_big_enough():
+    img = frame(0, 480, 640)
+    assert vc.mark_crop(img, (10, 10, 20, 20)).shape[:2] == (160, 160)
+    assert vc.mark_crop(img, (600, 450, 30, 20)).shape[:2] == (160, 160)  # 가장자리여도 화면 안에서 자른다
+    assert vc.mark_crop(img, (0, 0, 640, 480)).shape[:2] == (480, 640)
+
+
+def test_marks_setting_comes_from_env(monkeypatch):
+    monkeypatch.setattr(vc, "model_name", lambda url, timeout=10: "m")
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "1"}).marks == "1"
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "2"}).marks is False  # 동그라미 그려 묻기는 11/14 결과가 나빠 뺌
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091"}).marks is False
+    assert "VLM_MARKS=1" in te.candidate_name({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "1"})
+
+
+def test_mark_lines_say_what_vlm_said_per_circle():
+    rows = [{"case": "003", "answer": "CLEAN", "markVotes": [{"new": False, "yes": 0.1}], "markCleared": True},
+            {"case": "019", "answer": "NEEDS_CLEANING", "markVotes": [{"new": True, "yes": 0.9}, {"new": None, "yes": None}]},
+            {"case": "001", "answer": "CLEAN"}]
+    lines = te.mark_lines(rows)
+    assert "003 (정답 깨끗함): 없음 10% → 깨끗함으로 바꿈" in lines[1]
+    assert "019" in lines[2] and "있음 90%, ?" in lines[2]
+    assert lines[-1].endswith("맞게 바꿈 1 · 잘못 바꿈(놓침이 될 수 있음) 0")
+    assert te.mark_lines([{"case": "001", "answer": "CLEAN"}]) == []
+
+
+def test_marks_also_ask_desk_compare_circles():
+    """책상 비교로만 찾은 동그라미(이름 모름)도 2단계로 묻는다 (11/14 1차: 003·010이 안 물어진 버그)."""
+    import cv2
+    from desk_diff import DeskCompare
+    before = np.full((720, 1280, 3), 200, np.uint8)
+    after = before.copy()
+    cv2.rectangle(after, (600, 400), (660, 450), (20, 20, 20), -1)
+    send, calls = answers(("NO", 0.1), ("NO", 0.05))
+    desk = DeskCompare((0, 0, 1, 1), light="ssim", move=True)
+    check, _ = te.judge(before, after, lambda f: [], desk=desk, vlm=vc.VlmCheck("http://x", rule="or", send=send, marks=True))
+    assert check["markStatus"] == "NEEDS_CLEANING" and check["markCleared"] and check["status"] == "CLEAN"
+    assert len(calls) == 2
+
+
+def test_touching_grows_box_to_overlapping_changes_only():
+    """VLM_MARKS=3: 동그라미와 겹치는 '달라진 곳'까지 넓힌다. 안 겹치는 곳은 그대로 (11/15 1차 044)."""
+    box = (1024, 274, 41, 98)
+    assert vc.touching(box, [(804, 228, 297, 288)]) == (804, 228, 297, 288)
+    assert vc.touching(box, [(0, 0, 50, 50)]) == box
+    assert vc.touching(box, None) == box
+    assert vc.touching((10, 10, 20, 20), [(25, 25, 20, 20)]) == (10, 10, 35, 35)
+
+
+
+def test_marks_3_crops_the_change_the_circle_sits_in():
+    """VLM_MARKS=3: 같은 '잘라 묻기'인데 자를 상자만 겹치는 달라진 곳까지 넓힌다."""
+    import cv2
+    from desk_diff import DeskCompare
+    before = np.full((720, 1280, 3), 200, np.uint8)
+    after = before.copy()
+    cv2.rectangle(after, (600, 400), (700, 480), (20, 20, 20), -1)
+    cup = Detection("bottle", 0.4, (650, 420, 20, 40))
+    find = lambda f: [cup] if f[430, 660, 0] == 20 else []
+    for marks, bigger in (("1", False), ("3", True)):
+        send, _ = answers(("NO", 0.1), ("NO", 0.05), ("NO", 0.1), ("NO", 0.05))
+        vlm = vc.VlmCheck("http://x", rule="or", send=send, marks=marks)
+        shown, real = [], vlm.ask_mark
+        vlm.ask_mark = lambda b, a, box, real=real, shown=shown: (shown.append(box), real(b, a, box))[1]
+        check, _ = te.judge(before, after, find, desk=DeskCompare((0, 0, 1, 1), light="ssim", move=True), vlm=vlm)
+        assert (cup.box in shown) is not bigger
+        assert any(w >= 100 and h >= 80 for _, _, w, h in shown) is bigger or marks == "1"
+        assert check["markCleared"] and check["status"] == "CLEAN"
+
+
+def test_marks_setting_accepts_3(monkeypatch):
+    monkeypatch.setattr(vc, "model_name", lambda url, timeout=10: "m")
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "3"}).marks == "3"

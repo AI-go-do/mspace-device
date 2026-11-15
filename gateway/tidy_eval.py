@@ -12,7 +12,7 @@
 
 찍기 (사람이 보이면 저장하지 않는다):
     ROOM_CAMERA=2 YOLO_MODEL=gateway/yolov8s.onnx ~/mspace-venv/bin/python gateway/tidy_eval.py capture
-채점 (게이트웨이와 같은 설정 이름을 쓴다: YOLO_MODEL, DESK_AREA, FLOOR_AREA, DESK_PHOTO, DESK_LIGHT, DESK_THRESH, DESK_MIN_AREA, LABEL_MODEL, ROOM_ITEMS):
+채점 (게이트웨이와 같은 설정 이름을 쓴다: YOLO_MODEL, DESK_AREA, FLOOR_AREA, DESK_PHOTO, DESK_LIGHT, DESK_THRESH, DESK_MIN_AREA, LABEL_MODEL):
     YOLO_MODEL=gateway/yolov8s.onnx DESK_PHOTO=1 DESK_AREA=... ~/mspace-venv/bin/python gateway/tidy_eval.py score
 여러 후보 한 번에 비교 (eval/tidy/candidates.txt에 한 줄에 하나: `이름 | YOLO_MODEL=... DESK_PHOTO=1`):
     ~/mspace-venv/bin/python gateway/tidy_eval.py compare
@@ -118,13 +118,13 @@ def next_case_name(folder):
 
 # ---------- 채점 ----------
 
-def judge(before, after, find, room_items=None, desk=None, labeler=None, clock=time.perf_counter, vlm=None):
+def judge(before, after, find, desk=None, labeler=None, clock=time.perf_counter, vlm=None):
     """사진 한 쌍을 퇴실 모드와 같은 방법으로 판단한다. (결과 dict, 퇴실 사진 처리 초)를 돌려준다.
 
     find(frame): 정리 확인 때 쓰는 "자세히 찾기" (detect_detailed). before = 그 예약의 기준(입실 직전 빈 방).
     """
     import room_camera
-    watcher = room_camera.RoomWatcher(0, check_objects=True, room_items=room_items, labeler=labeler)
+    watcher = room_camera.RoomWatcher(0, check_objects=True, labeler=labeler)
     seen = find(before)
     base = watcher.count(seen)
     if desk is not None:
@@ -192,7 +192,7 @@ def score(cases, run_case):
 def candidate_name(env):
     """채점한 설정을 한 줄로 (README 기록용). 게이트웨이 설정 이름 그대로."""
     keys = ("YOLO_MODEL", "DESK_PHOTO", "DESK_AREA", "FLOOR_AREA", "DESK_LIGHT", "DESK_THRESH", "DESK_MIN_AREA",
-            "TILE_GRID", "DESK_MOVE", "DESK_MOVE_SAME", "DESK_KEEP_SMALL", "DESK_FURNITURE_SMALL", "DESK_FURNITURE_SEEN", "LABEL_MODEL", "ROOM_ITEMS", "VLM_NAME", "VLM_RULE", "VLM_SIDE", "VLM_EQ")
+            "TILE_GRID", "DESK_MOVE", "DESK_MOVE_SAME", "DESK_KEEP_SMALL", "DESK_FURNITURE_SMALL", "DESK_FURNITURE_SEEN", "LABEL_MODEL", "VLM_NAME", "VLM_RULE", "VLM_SIDE", "VLM_EQ")
     if env.get("VLM_URL") and not (env.get("VLM_NAME") or env.get("VLM_RULE")):
         env = {**env, "VLM_RULE": "or"}  # VLM_URL만 줘도 VLM을 켠 것 (기본 규칙 or). 주소는 안 적는다
     parts = [f"{k}={env[k]}" for k in keys if env.get(k)]
@@ -396,7 +396,7 @@ def run_score(folder, env, out=print, as_json=False, clock=time.perf_counter, pu
             if img is None:
                 raise SystemExit(f"{case.name}/{key}를 못 읽었어요 (파일이 깨졌을 수 있어요). 다시 찍거나 answers.csv에서 빼요")
         desk = desk_diff.DeskCompare(config.desk_area, **desk_diff.settings(config)) if use_desk else None  # 메모리에만 (파일 안 씀)
-        return judge(before, after, timed_find, config.room_items, desk, labeler, vlm=vlm)
+        return judge(before, after, timed_find, desk, labeler, vlm=vlm)
 
     run_case(cases[0])  # 처음 한 번은 모델 준비로 느리다. 시간에 넣지 않고, 첫 장까지를 "모델 올리기"로 둔다
     load_seconds = first_seen[0] - loading

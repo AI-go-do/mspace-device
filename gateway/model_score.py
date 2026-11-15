@@ -36,7 +36,7 @@ def setup_key(config, vlm=None):
             config.desk_light, config.desk_thresh, config.desk_min_area, config.desk_move, config.desk_move_same,
             getattr(config, "desk_keep_small", 0.0), getattr(config, "desk_furniture_small", 0.0),
             getattr(config, "desk_furniture_seen", False),
-            tuple(sorted(config.room_items.items())), vlm, config.tile_grid,
+            vlm, config.tile_grid,
             (config.vlm_rule, config.vlm_side, config.vlm_eq) if vlm else None)
 
 
@@ -117,6 +117,8 @@ def find(config, load_config, path=DEFAULT_FILE, vlm_model=None):
                 try:
                     record = json.loads(line)
                     env = {"PORT": "none", **candidate_env(record.get("candidate"))}
+                    if env.get("ROOM_ITEMS"):  # 방 비품(ROOM_ITEMS)을 넣고 잰 옛 점수: 11/15에 방 등록을 지워 지금 설정과 다름
+                        continue
                     if setup_key(load_config(env)) != want:
                         continue
                     if vlm_on and not same_vlm(record, vlm_model):

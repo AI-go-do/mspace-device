@@ -15,8 +15,7 @@
      다시 들어오면 처음 기준을 그대로 둔다. 방이 한 번도 안 비어 기준이 없으면 결과를 보내지 않는다(어질러짐 신고가 받음).
      연습 모드는 처음 빈 방(깨끗한 상태)에서 본 물건과 비교한다.
      기준과 종류별 개수로 비교해서 "늘어난 물건"만 남은 물건으로 본다.
-     자리는 보지 않는다 (리모컨을 조금 옮겨도 잘못 잡지 않게). 방 비품(ROOM_ITEMS, 예: remote:1)은
-     그 개수까지 있어도 없어도 괜찮다고 본다 (바구니에 넣어 안 보이거나 책상에 나와 있어도 됨).
+     자리는 보지 않는다 (리모컨을 조금 옮겨도 잘못 잡지 않게).
      기준을 저장하면 "깨끗한 방 기준 저장"을 알리고, 기준이 없으면 결과 대신 지금 모습을 기준으로 저장한다.
      기준·정리 확인 때만 화면을 4조각으로 나눠 자세히 본다(멀리 있는 작은 물건). 평소 인원 세기는 한 장 그대로.
      결과는 화면과 room_checks.jsonl(글자만)에도 남긴다.
@@ -429,7 +428,7 @@ def photo_sum(jpg):
 class RoomWatcher:
     """찾은 목록을 받아서 (1) core에 보낼 재실 이벤트 (2) 정리 확인 결과를 만든다."""
 
-    def __init__(self, room_id, check_objects=True, now=None, room_items=None, on_checkout=False,
+    def __init__(self, room_id, check_objects=True, now=None, on_checkout=False,
                  baseline_path=None, desk=None, labeler=None, entry_desk=None, photos=False, vlm=None,
                  retrieve_sec=RETRIEVE_RECHECK_SEC, tile_grid=TILE_GRID):
         self.room_id = room_id
@@ -466,7 +465,6 @@ class RoomWatcher:
         self.recheck_pending = None
         # 첫 확인(FIRST)에서 물건이 남았던 예약의 기준 {"reservationId", "objects"}. 3시간 뒤 다시 확인(RECHECK) 때
         # 이것과 비교한다 (10차·core #113: 3시간 안에 안 가져가면 경고). 메모리에만: 젯슨이 꺼지면 다시 확인을 건너뛰고 경고도 없음
-        self.room_items = dict(room_items or {})  # 방 비품: {"remote": 1} = 리모컨 0~1개는 괜찮음
         self.check_objects = check_objects
         self.counts = deque(maxlen=SMOOTH_FRAMES)
         self.sent_people = None      # 마지막으로 보낸 사람 수
@@ -1031,7 +1029,7 @@ class RoomWatcher:
         known = list(zip(desk.known, desk.known_labels))
         items = dict(now_items)
         for d in self.objects(dets):
-            if items.get(d.label, 0) <= max(base.get(d.label, 0), self.room_items.get(d.label, 0)):
+            if items.get(d.label, 0) <= base.get(d.label, 0):
                 continue
             renamed = any(label != d.label and overlaps(d.box, box) and similar_size(d.box, box) for box, label in known)
             if renamed or any(overlaps(d.box, box) for box in desk.moved):
@@ -1073,7 +1071,7 @@ class RoomWatcher:
         scores = self.scores(dets)
         by_yolo = False
         for label, n in now_items.items():
-            more = n - max(base.get(label, 0), self.room_items.get(label, 0))  # 방 비품은 그 개수까지 괜찮음
+            more = n - base.get(label, 0)
             if more > 0:
                 by_yolo = True
                 (trash if label in TRASH else left)[label] = more
@@ -1396,14 +1394,13 @@ def finish_check(watcher, check, log_path, send_check, send_photo):
 
 def run_room_camera(watcher, cam, detector, push, pir_now=lambda: None, log_path="room_checks.jsonl",
                     every=1.0, clock=time.monotonic, sleep=time.sleep, on_frame=lambda: None, preview=None,
-                    warn_every=10.0, send_check=None, send_photo=None, register=None):
+                    warn_every=10.0, send_check=None, send_photo=None):
     """카메라에서 1초마다 한 장씩 세서 watcher에 넣는다. 사진은 저장하지 않는다
     (TIDY_PHOTOS=1이면 사람 0명인 빈 방 사진만 core로 올리고, 입실 전 사진은 퇴실 확인 때까지만 젯슨에 둔다).
 
     on_frame: 사진을 잘 읽을 때마다 부른다 (게이트웨이가 카메라가 살아 있는지 본다).
     send_check: 퇴실 모드에서 예약에 붙은 정리 확인 결과를 서버로 보낸다 (tidy_body 형식).
     send_photo: 결과에 붙은 빈 방 사진(TIDY_PHOTOS)을 결과 다음에 올린다 (photo_body 형식). 기록 파일엔 안 남긴다.
-    register: 공간 등록(room_setup.AutoRegister). 등록 파일이 없을 때만 주고, 빈 방일 때 몇 초마다 자세히 세어 비품을 정한다.
     """
     print(f"방 안 카메라 켜짐: {watcher.room_id}번 방")
     last_warn = None
@@ -1429,8 +1426,6 @@ def run_room_camera(watcher, cam, detector, push, pir_now=lambda: None, log_path
                         print("화면 보기 오류(카메라는 계속 돌아요):", repr(e))
                 detailed = getattr(detector, "detect_detailed", None)
                 detail = (lambda: detailed(frame)) if detailed else None  # 기준·정리 확인 때만 불림
-                if register is not None:  # 공간 등록 (빈 방일 때 SETUP_EVERY초마다만 자세히 셈)
-                    register.feed(clock(), dets, detail)
                 # 책상 사진 비교(DESK_PHOTO)·정리 확인 사진(TIDY_PHOTOS) 때만 지금 화면을 쓴다
                 photo = ((lambda: frame) if watcher.desk is not None or getattr(watcher, "photos", False)
                          or getattr(watcher, "vlm", None) is not None else None)

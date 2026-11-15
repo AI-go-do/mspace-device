@@ -124,6 +124,7 @@ def judge(before, after, find, room_items=None, desk=None, labeler=None, clock=t
     find(frame): 정리 확인 때 쓰는 "자세히 찾기" (detect_detailed). before = 그 예약의 기준(입실 직전 빈 방).
     """
     import room_camera
+    import vlm_check
     watcher = room_camera.RoomWatcher(0, check_objects=True, room_items=room_items, labeler=labeler)
     seen = find(before)
     base = watcher.count(seen)
@@ -141,12 +142,15 @@ def judge(before, after, find, room_items=None, desk=None, labeler=None, clock=t
     if desk is not None:  # 채점 보기용: 사진 비교가 건너뛰었나(None) · 달라진 곳 몇 개였나. 판정에는 안 쓴다
         changes = desk.changes(after)
         check["deskChanges"] = None if changes is None else len(changes)
+    else:
+        changes = None
     if vlm is not None and getattr(vlm, "marks", False) and check["status"] != "CLEAN" and marks:
         # VLM_MARKS (2단계 확인): 1단계(YOLO·책상 비교)가 친 동그라미마다 그 자리만 잘라 VLM에게 다시 묻는다
         votes = []
         for box in marks:
             ask = vlm.ask_circled if str(vlm.marks) == "2" else vlm.ask_mark
-            new_item, mark_seconds, yes = ask(before, after, box)
+            shown = vlm_check.touching(box, changes) if str(vlm.marks) == "3" else box  # 3: 겹치는 달라진 곳까지
+            new_item, mark_seconds, yes = ask(before, after, shown)
             votes.append((box, new_item, yes))
             seconds += mark_seconds
         check["markStatus"] = check["status"]

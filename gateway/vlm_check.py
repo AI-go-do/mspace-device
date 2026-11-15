@@ -77,6 +77,18 @@ def mark_crop(img, box, grow=MARK_GROW, least=MARK_MIN):
     return img[y1:y1 + int(ch), x1:x1 + int(cw)]
 
 
+def touching(box, others):
+    """VLM_MARKS=3: 동그라미 상자와 겹치는 사진 비교 '달라진 곳'까지 합친 상자 (x, y, w, h).
+    물건을 옆으로 옮겼거나 입실 전에 다른 물건에 가려져 있었으면 원래 자리도 달라진 곳에 같이 잡히니,
+    그 자리까지 잘라 보여 줘야 VLM이 "원래 있던 물건"인지 알 수 있다 (11/15 1차 044 컵)."""
+    x1, y1, w, h = box
+    x2, y2 = x1 + w, y1 + h
+    for ox, oy, ow, oh in others or []:
+        if ox < x2 and x1 < ox + ow and oy < y2 and y1 < oy + oh:
+            x1, y1, x2, y2 = min(x1, ox), min(y1, oy), max(x2, ox + ow), max(y2, oy + oh)
+    return (x1, y1, x2 - x1, y2 - y1)
+
+
 def prepare_mark(img, side=MARK_SIDE):
     """자른 조각 → JPEG. 긴 변을 side로 맞춘다 (작으면 키움)."""
     import cv2
@@ -177,7 +189,7 @@ class VlmCheck:
         if rule not in RULES:
             raise ValueError(f"VLM_RULE는 {', '.join(RULES)} 중 하나예요: {rule!r}")
         self.url, self.rule, self.side, self.eq = url, rule, side, eq
-        self.marks = marks  # VLM_MARKS: "1" 동그라미 자리를 잘라서 / "2" 사진 전체에 동그라미를 그려서 한 번 더 묻는다 (채점에서 먼저 시험)
+        self.marks = marks  # VLM_MARKS: "1" 동그라미 자리를 잘라서 / "2" 사진 전체에 동그라미를 그려서 / "3" 겹치는 달라진 곳까지 잘라서 한 번 더 묻는다 (채점에서 먼저 시험)
         self.cache_path = cache
         self.send, self.clock = send, clock
         self.model = model_name(url) if send is post else "test"
@@ -281,4 +293,4 @@ def from_env(env):
         raise ValueError(f"VLM_URL은 젯슨 안(127.0.0.1)만 돼요. 사진이 밖으로 나가지 않게 멈춰요: {url}")
     return VlmCheck(url, rule=(env.get("VLM_RULE") or "or").strip().lower(),
                     side=int(env.get("VLM_SIDE") or SIDE), eq=env.get("VLM_EQ") == "1",
-                    cache=(env.get("VLM_CACHE") or None), marks=(env.get("VLM_MARKS") or "").strip() if env.get("VLM_MARKS") in ("1", "2") else False)
+                    cache=(env.get("VLM_CACHE") or None), marks=(env.get("VLM_MARKS") or "").strip() if env.get("VLM_MARKS") in ("1", "2", "3") else False)

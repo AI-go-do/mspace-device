@@ -164,7 +164,26 @@ def judge(before, after, find, desk=None, labeler=None, clock=time.perf_counter,
         seconds += vlm_seconds  # 캐시에서 꺼냈어도 처음 물었을 때 걸린 시간을 더한다
     check["people"] = watcher.people(found)
     check["marks"] = marks  # 동그라미 사진(TIDY_MARKS)용. 기록 파일에는 안 남긴다 (score가 rows에 안 넣음)
+    check["markInfo"] = mark_info(marks, watcher.objects(found))
     return check, seconds
+
+
+def mark_info(marks, dets):
+    """동그라미마다 누가 찾았나: YOLO 상자와 같으면 그 이름·점수, 아니면 사진 비교가 찾은 곳 (11/16 수연: 퍼센트도 보기)."""
+    info = []
+    for box in marks:
+        d = next((d for d in dets if tuple(d.box) == tuple(box)), None)
+        info.append({"label": d.label, "score": d.score} if d else {"label": "change", "score": None})
+    return info
+
+
+def mark_text(info, vote=None):
+    """동그라미 옆 글 (영어, OpenCV는 한글 못 씀): "cup 71%", 사진 비교면 "change", 2차가 물었으면 "/ 2nd yes 40%"."""
+    text = info["label"] + (f" {info['score']:.0%}" if info.get("score") is not None else "")
+    if vote is not None:
+        answer = {True: "yes", False: "no", None: "?"}[vote.get("new")]
+        text += f" / 2nd {answer}" + (f" {vote['yes']:.0%}" if vote.get("yes") is not None else "")
+    return text
 
 
 MARKS_DIR = "marks"
@@ -176,12 +195,27 @@ def marks_file(case_name):
     return case_name.replace("/", "_").replace(os.sep, "_") + ".jpg"
 
 
-def marks_image(before, after, marks, answer, got, vlm=None):
-    """입실 전 | 퇴실 뒤(게이트웨이와 같은 동그라미) 한 장. 위에 정답·판정 한 줄 (OpenCV는 한글을 못 써서 영어)."""
+def marks_image(before, after, marks, answer, got, vlm=None, info=None, votes=None, vlm_yes=None):
+    """입실 전 | 퇴실 뒤(게이트웨이와 같은 동그라미) 한 장. 위에 정답·판정 한 줄 (OpenCV는 한글을 못 써서 영어).
+
+    info(mark_info)가 있으면 동그라미마다 이름·YOLO 점수(사진 비교면 change), 2차(votes) 답·확률을 옆에 쓴다.
+    vlm_yes = 3차 VLM이 "새 물건 있음"이라 할 확률.
+    """
     import cv2
     import numpy as np
     import room_camera
     marked = room_camera.draw_marks(after, marks)
+    if info:
+        marked = marked.copy() if marked is after else marked
+        size = max(0.6, max(marked.shape[:2]) / 1100)
+        for i, ((x, y, bw, bh), one) in enumerate(zip(marks, info)):
+            vote = votes[i] if votes and i < len(votes) else None
+            text = mark_text(one, vote)
+            (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, size, 2)
+            tx = int(min(max(0, x), max(0, marked.shape[1] - tw - 4)))
+            ty = int(min(max(th + 6, y - 8), marked.shape[0] - 4))
+            cv2.rectangle(marked, (tx, ty - th - 6), (tx + tw + 4, ty + 4), (255, 255, 255), -1)
+            cv2.putText(marked, text, (tx + 2, ty), cv2.FONT_HERSHEY_SIMPLEX, size, room_camera.MARK_COLOR, 2, cv2.LINE_AA)
     h = max(before.shape[0], marked.shape[0])
     pad = lambda img: cv2.copyMakeBorder(img, 0, h - img.shape[0], 0, 0, cv2.BORDER_CONSTANT)  # noqa: E731
     pair = np.hstack([pad(before), np.full((h, 8, 3), 255, np.uint8), pad(marked)])
@@ -190,11 +224,13 @@ def marks_image(before, after, marks, answer, got, vlm=None):
     text = f"answer {MARK_ANSWERS.get(answer, answer)} / got {MARK_ANSWERS.get(got, got)}   circles {len(marks)}"
     if vlm is not None:
         text += f"   vlm {vlm}"
+    if vlm_yes is not None:
+        text += f" (yes {vlm_yes:.0%})"
     cv2.putText(bar, text, (12, 42), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (0, 140, 0) if ok else (0, 0, 220), 2, cv2.LINE_AA)
     return np.vstack([bar, pair])
 
 
-def write_marks_page(folder, rows):
+def write_marks_page(folder, rows, notes=None):
     """marks/index.html: 틀린 문제부터 사진을 늘어놓는다. 사진은 같은 폴더의 상대 경로로만 (밖으로 안 나감)."""
     import html
     from urllib.parse import quote
@@ -203,13 +239,19 @@ def write_marks_page(folder, rows):
              "<style>body{font-family:sans-serif;margin:16px}img{max-width:100%;border:1px solid #ccc}"
              "h3.bad{color:#c00}h3.ok{color:#080}</style>",
              f"<h1>채점 동그라미 ({sum(not r['leftOk'] for r in rows)}개 틀림 / {len(rows)}개)</h1>",
-             "<p>왼쪽 입실 전, 오른쪽 퇴실 뒤. 빨간 동그라미 = 게이트웨이가 남았다고 본 자리 (VLM만 남음이라 한 건 동그라미 없음)</p>"]
+             ("<p>왼쪽 입실 전, 오른쪽 퇴실 뒤. 빨간 동그라미 = 게이트웨이가 남았다고 본 자리 (VLM만 남음이라 한 건 동그라미 없음)<br>"
+              "동그라미 옆 글: 물건 이름 + YOLO 점수, change = 사진 비교가 찾은 곳, 2nd = 2차(넓혀 다시 묻기) 답과 '있음' 확률. "
+              "VLM 있음 확률 = 3차(사진 전체)가 '새 물건 있음'이라 할 확률</p>")]
+    notes = notes or {}
     for r in order:
         cls = "ok" if r["leftOk"] else "bad"
         found = ", ".join(f"{k} {v}" for k, v in {**r["leftItems"], **r["trash"]}.items()) or "없음"
         parts.append(f"<h3 class='{cls}'>{html.escape(r['case'])}: 정답 {r['answer']} · 판정 {r['got']}"
-                     f" · 찾은 것 {html.escape(found)} · {html.escape(r.get('memo') or '')}</h3>"
-                     f"<img loading='lazy' src='{html.escape(quote(marks_file(r['case'])))}'>")
+                     f" · 찾은 것 {html.escape(found)}"
+                     + (f" · VLM 있음 확률 {r['vlmYes']:.0%}" if r.get("vlmYes") is not None else "")
+                     + f" · {html.escape(r.get('memo') or '')}</h3>"
+                     + (f"<p>동그라미: {html.escape(', '.join(notes[r['case']]))}</p>" if notes.get(r["case"]) else "")
+                     + f"<img loading='lazy' src='{html.escape(quote(marks_file(r['case'])))}'>")
     with open(os.path.join(folder, MARKS_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write("\n".join(parts))
 
@@ -482,12 +524,16 @@ def run_score(folder, env, out=print, as_json=False, clock=time.perf_counter, pu
         desk = desk_diff.DeskCompare(config.desk_area, **desk_diff.settings(config)) if use_desk else None  # 메모리에만 (파일 안 씀)
         check, seconds = judge(before, after, timed_find, desk, labeler, vlm=vlm)
         if marks_on:
-            img = marks_image(before, after, check.get("marks") or [], case.answer, check["status"], check.get("vlm"))
+            img = marks_image(before, after, check.get("marks") or [], case.answer, check["status"], check.get("vlm"),
+                              info=check.get("markInfo"), votes=check.get("markVotes"), vlm_yes=check.get("vlmYesRaw"))
+            circle_notes[case.name] = [mark_text(one, (check.get("markVotes") or [None] * len(check["markInfo"]))[i])
+                                       for i, one in enumerate(check.get("markInfo") or [])]
             if not cv2.imwrite(os.path.join(folder, MARKS_DIR, marks_file(case.name)), img, [cv2.IMWRITE_JPEG_QUALITY, 80]):
                 out(f"동그라미 사진을 못 저장했어요: {case.name} (채점은 계속)")
         return check, seconds
 
     marks_on = env.get("TIDY_MARKS") == "1"
+    circle_notes = {}  # 문제마다 동그라미 글 (페이지용, 기록 파일엔 안 남김)
     if marks_on:
         os.makedirs(os.path.join(folder, MARKS_DIR), exist_ok=True)
 
@@ -499,7 +545,7 @@ def run_score(folder, env, out=print, as_json=False, clock=time.perf_counter, pu
     result["memoryMB"] = peak_memory_mb()
     result["vlmModel"] = vlm.model if vlm is not None else None  # 게이트웨이가 같은 VLM 모델의 점수만 쓰게 (model_score)
     if marks_on:
-        write_marks_page(folder, result["rows"])
+        write_marks_page(folder, result["rows"], circle_notes)
         out(f"동그라미 사진: {os.path.join(folder, MARKS_DIR)}/index.html (젯슨 안에만, tailscale로 보기)")
     candidate = candidate_name(env)
     report(result, candidate, out)

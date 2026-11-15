@@ -612,3 +612,22 @@ def test_run_score_saves_circled_photos_only_with_tidy_marks(tmp_path, monkeypat
     assert "002.jpg" in page and "001.jpg" in page and page.index("002") < page.index("001.jpg")  # 틀린 것 먼저
     assert any("동그라미 사진" in line for line in lines)
     assert '"marks"' not in (tmp_path / "results.jsonl").read_text(encoding="utf-8")  # 기록 파일엔 자리 안 남김
+
+
+def test_mark_info_names_yolo_circles_and_desk_changes():
+    """동그라미마다 YOLO 이름·점수, YOLO 상자가 아니면 사진 비교(change) (11/16 수연: 어딜 찾았는지 퍼센트도)."""
+    import room_camera
+    cup = room_camera.Detection("cup", 0.71, (10, 10, 20, 20))
+    info = te.mark_info([(10, 10, 20, 20), (100, 100, 50, 50)], [cup])
+    assert info == [{"label": "cup", "score": 0.71}, {"label": "change", "score": None}]
+    assert te.mark_text(info[0]) == "cup 71%"
+    assert te.mark_text(info[1], {"new": False, "yes": 0.3}) == "change / 2nd no 30%"
+
+
+def test_marks_page_shows_circle_percent_and_vlm_yes(tmp_path):
+    (tmp_path / "marks").mkdir()
+    rows = [{"case": "001", "answer": "LEFT_ITEMS", "got": "LEFT_ITEMS", "leftOk": True, "leftItems": {"cup": 1},
+             "trash": {}, "memo": "", "vlmYes": 0.82}]
+    te.write_marks_page(str(tmp_path), rows, {"001": ["cup 71%"]})
+    page = (tmp_path / "marks" / "index.html").read_text(encoding="utf-8")
+    assert "VLM 있음 확률 82%" in page and "동그라미: cup 71%" in page

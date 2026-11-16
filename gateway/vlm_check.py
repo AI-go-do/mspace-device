@@ -11,6 +11,8 @@ VLM_RULE  YOLO 결과와 합치는 방법 (기본 or)
 VLM_SIDE  보내기 전 사진 긴 변 크기 (기본 768)
 VLM_EQ    1이면 어두운 사진을 밝게 펴서 보낸다 (불 꺼진 방)
 게이트웨이는 퇴실 뒤 첫 확인(FIRST) 때만 묻고, 카메라 스레드를 막지 않게 따로 묻는다 (room_camera.ask_vlm_then_finish).
+VLM_LOCATE 1이면 VLM만 물건을 찾아 동그라미가 없을 때 위치를 한 번 더 물어 사진에 동그라미만 더한다
+          (11/16 수연, 기본 꺼짐). 결과·확신도·정확도는 안 바뀐다. 사진은 1408×768로 크게 보낸다
 VLM_CACHE 답을 적어 둘 파일 (채점 전용). 같은 사진·질문·모델이면 다시 묻지 않아 후보를 여러 개 돌려도 빠르다.
           사진은 적지 않고, 사진의 해시와 답·걸린 시간만 적는다
 """
@@ -19,6 +21,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import time
 import urllib.request
 
@@ -48,6 +51,21 @@ MARK_PROMPT = (
     "Is there an object in image 2 that was NOT in image 1? "
     "Answer with only one word: YES or NO."
 )
+# VLM_LOCATE=1 (11/16 수연): VLM만 "있음"이라 해서 동그라미가 없을 때 어디인지 묻는다
+LOCATE_PROMPT = (
+    "Image 1 is an empty room before use. Image 2 is the same room after use. "
+    "Find every object in Image 2 that is new (not in Image 1) or left behind. "
+    "Ignore lighting changes and furniture that only moved. "
+    'Answer only JSON: [{"bbox_2d": [x1, y1, x2, y2], "label": "name"}] '
+    "with coordinates in Image 2 scaled 0-1000. Answer [] if nothing is new."
+)
+# 위치를 물을 때만 크게 보낸다 (가로, 32의 배수: 이미지 조각 약 1056개). 작게(긴 변 768) 보내면 동그라미가 어긋났다
+# (11/16 맥북 시험, VLM만 찾은 14쌍: 2B 작은 사진 3.4초 · 큰 사진 10.2초, 8B 큰 사진 41.5초)
+LOCATE_SIZE = (1408, 768)
+LOCATE_TOKENS = 300
+_NUM = r"\s*(-?[\d.]+)\s*"
+BOX_RE = re.compile(r'"bbox_2d"\s*:\s*\[' + ",".join([_NUM] * 4) + r"\]")
+
 MARK_GROW = 2.0    # 동그라미 상자를 이 배로 넓혀 자른다 (주변이 조금 보여야 무엇이 달라졌는지 안다)
 MARK_MIN = 160     # 자른 조각의 가장 짧은 변 (원래 화면 픽셀). 너무 작으면 VLM이 못 본다
 MARK_SIDE = 448    # 자른 조각을 VLM에 보낼 때 긴 변 (작으면 이만큼 키운다)
@@ -105,6 +123,34 @@ def prepare(img, side=SIDE, eq=False):
     if not ok:
         raise RuntimeError("사진을 JPEG로 못 바꿨어요")
     return jpg.tobytes()
+
+
+def prepare_locate(img, size=LOCATE_SIZE):
+    """위치 묻기용 큰 JPEG. 세로 사진이면 가로·세로를 바꾼다."""
+    import cv2
+    h, w = img.shape[:2]
+    tw, th = size if w >= h else size[::-1]
+    img = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA if tw * th < w * h else cv2.INTER_CUBIC)
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ok:
+        raise RuntimeError("사진을 JPEG로 못 바꿨어요")
+    return jpg.tobytes()
+
+
+def parse_boxes(text, width, height):
+    """위치 답(bbox_2d, 0~1000) → 원래 화면 좌표 상자 [(x, y, w, h)]. 못 읽으면 []."""
+    boxes = []
+    for m in BOX_RE.finditer(text or ""):
+        try:
+            x1, y1, x2, y2 = (max(0.0, min(1000.0, float(v))) for v in m.groups())
+        except ValueError:
+            continue
+        x1, x2 = sorted((x1, x2))
+        y1, y2 = sorted((y1, y2))
+        if x2 - x1 < 1 or y2 - y1 < 1:
+            continue
+        boxes.append((x1 * width / 1000, y1 * height / 1000, (x2 - x1) * width / 1000, (y2 - y1) * height / 1000))
+    return boxes
 
 
 def parse(text):
@@ -173,11 +219,12 @@ def image_part(jpg):
 
 class VlmCheck:
     def __init__(self, url, rule="or", side=SIDE, eq=False, cache=None, send=post, clock=time.perf_counter,
-                 timeout=TIMEOUT, marks=False):
+                 timeout=TIMEOUT, marks=False, locate=False):
         if rule not in RULES:
             raise ValueError(f"VLM_RULE는 {', '.join(RULES)} 중 하나예요: {rule!r}")
         self.url, self.rule, self.side, self.eq = url, rule, side, eq
         self.marks = marks  # VLM_MARKS (2차 판단): "1" 동그라미 자리를 잘라서 / "3" 겹치는 달라진 곳까지 넓혀 잘라서 한 번 더 묻는다 (채점에서 먼저 시험)
+        self.locate = locate  # VLM_LOCATE: 동그라미가 없을 때 위치를 물어 사진에만 그린다
         self.cache_path = cache
         self.send, self.clock = send, clock
         self.model = model_name(url) if send is post else "test"
@@ -220,6 +267,21 @@ class VlmCheck:
         b = prepare_mark(mark_crop(after, box))
         new_item, seconds, _, yes = self.ask_with_yes(a, b, prompt=MARK_PROMPT)
         return new_item, seconds, yes
+
+    def ask_locate(self, before, after):
+        """VLM_LOCATE: 퇴실 뒤 사진에서 새 물건 자리를 묻는다. (상자 [(x, y, w, h)] 퇴실 뒤 화면 좌표, 걸린 초).
+        캐시는 쓰지 않는다 (게이트웨이 전용)."""
+        h, w = after.shape[:2]
+        body = {"messages": [{"role": "user", "content": [
+                    {"type": "text", "text": "Image 1:"}, image_part(prepare_locate(before)),
+                    {"type": "text", "text": "Image 2:"}, image_part(prepare_locate(after)),
+                    {"type": "text", "text": LOCATE_PROMPT}]}],
+                "temperature": 0, "max_tokens": LOCATE_TOKENS}
+        started = self.clock()
+        reply = self.send(self.url, body)
+        seconds = self.clock() - started
+        text = reply[0] if isinstance(reply, tuple) else reply
+        return parse_boxes(text, w, h), seconds
 
     def ask_with_yes(self, a, b, prompt=PROMPT):
         """(답, 걸린 초, 캐시에서 꺼냈나, YES일 확률 또는 None). 확률을 바로 돌려줘서 두 스레드가 물어도 안 섞인다."""
@@ -276,4 +338,5 @@ def from_env(env):
         raise ValueError(f"VLM_MARKS는 1 또는 3이에요 (끄려면 비워요): {marks!r}")
     return VlmCheck(url, rule=(env.get("VLM_RULE") or "or").strip().lower(),
                     side=int(env.get("VLM_SIDE") or SIDE), eq=env.get("VLM_EQ") == "1",
-                    cache=(env.get("VLM_CACHE") or None), marks=marks or False)
+                    cache=(env.get("VLM_CACHE") or None), marks=marks or False,
+                    locate=env.get("VLM_LOCATE") == "1")

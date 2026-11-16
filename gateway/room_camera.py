@@ -899,6 +899,13 @@ class RoomWatcher:
         after = self.vlm_photo(photo, dets, seen) if before else None
         if after:  # VLM은 카메라 스레드를 막지 않게 run_room_camera가 따로 묻는다 (사진은 결과를 보내면 버림)
             check["vlmPhotos"] = (before, after)
+            if getattr(self.vlm, "locate", False) and self.photos and not self.last_marks and self.entry.get("jpg"):
+                # VLM_LOCATE (11/16 수연): 동그라미가 없는데 VLM이 "있음"이라 하면 어디인지 물어 사진에만 그린다.
+                # 입실 전 사진(JPEG)과 지금 화면은 메모리에만 두고, 묻고 나면 버린다
+                try:
+                    check["locate"] = (self.entry["jpg"], photo().copy())
+                except Exception as e:  # 못 만들어도 정리 확인은 그대로
+                    print(f"위치 묻기용 사진을 못 만들었어요 ({e.__class__.__name__}). 동그라미 없이 보내요")
         photos = {"FIRST": self.room_photo(photo, dets, seen, marks=self.last_marks), "ENTRY": self.entry.get("jpg") if self.photos else None}
         photos = {k: v for k, v in photos.items() if v}  # 퇴실 뒤 사진부터 (입실 전은 core가 아직 안 받을 수 있음)
         if photos:
@@ -1379,6 +1386,7 @@ def apply_vlm(check, new_item, rule, yes=None):
 
 def ask_vlm_then_finish(watcher, check, pair, log_path, send_check, send_photo):
     """VLM에게 묻고(따로 도는 스레드) 결과를 합친 뒤 보낸다. VLM이 안 되면 YOLO 결과 그대로 보낸다."""
+    locate = check.pop("locate", None)  # 사진은 기록 파일에 안 남긴다
     try:
         new_item, seconds, yes = watcher.vlm.ask_jpeg(*pair)
         answer = {True: "새 물건 있음", False: "새 물건 없음", None: "못 알아들음"}[new_item]
@@ -1389,10 +1397,37 @@ def ask_vlm_then_finish(watcher, check, pair, log_path, send_check, send_photo):
         if (check.get("phase", "FIRST") == "FIRST" and check["status"] == "CLEAN" and base
                 and base.get("reservationId") == check.get("reservationId")):
             watcher.recheck_base = None  # VLM도 깨끗하다 함: 3시간 뒤 확인이 없으니 남겨 둔 입실 전 사진을 버린다
+        if locate and new_item and check["status"] != "CLEAN":
+            locate_marks(watcher, check, *locate)
     except Exception as e:  # 서버가 꺼졌거나 오래 걸림: 결과를 버리지 않고 YOLO 결과로 보낸다
         print(f"VLM에게 못 물었어요 ({e.__class__.__name__}). YOLO 결과만 보내요")
-    del pair
+    del pair, locate
     finish_check(watcher, check, log_path, send_check, send_photo)
+
+
+def locate_marks(watcher, check, before_jpg, after):
+    """VLM_LOCATE: VLM에게 새 물건 자리를 물어 퇴실 뒤 사진(FIRST)에만 동그라미를 그린다.
+    결과·물건·확신도는 안 바꾼다. 답을 못 읽거나 못 물으면 동그라미 없이 지금 사진 그대로."""
+    photos = check.get("photos") or {}
+    if "FIRST" not in photos:
+        return
+    try:
+        import cv2
+        import numpy as np
+        before = cv2.imdecode(np.frombuffer(before_jpg, np.uint8), cv2.IMREAD_COLOR)
+        if before is None:
+            raise ValueError("입실 전 사진을 못 읽음")
+        boxes, seconds = watcher.vlm.ask_locate(before, after)
+    except Exception as e:  # noqa: BLE001 - 위치를 못 물어도 결과는 그대로 보낸다
+        print(f"VLM에게 위치를 못 물었어요 ({e.__class__.__name__}). 동그라미 없이 보내요")
+        return
+    print(f"VLM 위치 {watcher.room_id}번 방 예약 {check.get('reservationId')}: 동그라미 {len(boxes)}곳 ({seconds:.0f}초)")
+    if not boxes:
+        return
+    jpg = photo_jpeg(draw_marks(after, boxes))
+    if jpg:
+        photos["FIRST"] = jpg
+        check["vlmMarks"] = len(boxes)
 
 
 def finish_check(watcher, check, log_path, send_check, send_photo):

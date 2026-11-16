@@ -1728,6 +1728,91 @@ def test_check_message_shows_yolo_score_per_item():
     assert "휴대폰 72%" in msg and "손가방 60%" in msg and "점수 없음" in msg
 
 
+# ---- VLM 위치 묻기 (VLM_LOCATE=1, 11/16 수연) ----
+
+def locate_vlm(answer="YES", where='[{"bbox_2d": [450, 400, 550, 500], "label": "cup"}]', asked=None):
+    import vlm_check as vc
+
+    def send(url, body):
+        prompt = body["messages"][0]["content"][-1]["text"]
+        if prompt == vc.LOCATE_PROMPT:
+            if asked is not None:
+                asked.append(body)
+            if isinstance(where, Exception):
+                raise where
+            return where
+        return (answer, 0.9)
+    return vc.VlmCheck("http://127.0.0.1:1", send=send, locate=True)
+
+
+def vlm_only_check(vlm, photos=True):
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=photos, vlm=vlm))
+    r.run([], 5).run([person()], 5).checkout(1).run([], SETTLE_SEC + 6)
+    check = r.out[0]
+    pair = check.pop("vlmPhotos")
+    sent, photos = [], {}
+    room_camera.ask_vlm_then_finish(r.w, check, pair, None, sent.append,
+                                    lambda b: photos.update({b["phase"]: b["jpg"]}))
+    check["photos"] = photos
+    return check, sent
+
+
+def test_vlm_locate_circles_where_vlm_says_when_no_marks(monkeypatch):
+    """동그라미가 없는데 VLM이 "있음"이면 위치를 물어 퇴실 뒤 사진에만 그린다. 결과·확신도는 그대로."""
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    check, sent = vlm_only_check(locate_vlm(asked=asked))
+    assert len(asked) == 1 and asked[0]["max_tokens"] == 300
+    assert red_near(check["photos"]["FIRST"], 640, 324, r=80)  # 450~550 × 1280 = 576~704, 400~500 × 720 = 288~360
+    assert check["vlmMarks"] == 1 and "locate" not in check
+    assert sent[0]["result"] == "LEFT_ITEMS" and [i["confidence"] for i in sent[0]["items"]] == [0.9]
+
+
+def test_vlm_locate_sends_big_photos():
+    import cv2
+    asked = []
+    vlm = locate_vlm(asked=asked)
+    vlm.ask_locate(FRAME, FRAME)
+    import base64
+    imgs = [p["image_url"]["url"] for p in asked[0]["messages"][0]["content"] if p["type"] == "image_url"]
+    shapes = [cv2.imdecode(np.frombuffer(base64.b64decode(u.split(",", 1)[1]), np.uint8), cv2.IMREAD_COLOR).shape[:2]
+              for u in imgs]
+    assert shapes == [(768, 1408), (768, 1408)]
+
+
+@pytest.mark.parametrize("answer,where", [("NO", '[{"bbox_2d": [450, 400, 550, 500]}]'), ("YES", "모르겠어요"),
+                                          ("YES", "[]"), ("YES", TimeoutError())])
+def test_vlm_locate_no_circle_when_vlm_says_no_or_bad_answer(monkeypatch, answer, where):
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    check, sent = vlm_only_check(locate_vlm(answer, where, asked))
+    assert len(asked) == (0 if answer == "NO" else 1)
+    assert not red_near(check["photos"]["FIRST"], 640, 360, r=360) and "vlmMarks" not in check
+    assert len(sent) == 1  # 위치를 못 물어도 결과는 보낸다
+
+
+def test_vlm_locate_off_by_default_and_needs_photos(monkeypatch):
+    import vlm_check as vc
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    vlm = locate_vlm(asked=asked)
+    vlm.locate = False
+    vlm_only_check(vlm)
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=False, vlm=locate_vlm(asked=asked)))
+    r.run([], 5).run([person()], 5).checkout(1).run([], SETTLE_SEC + 6)
+    assert asked == [] and "locate" not in r.out[0]
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:1"}).locate is False
+    assert gateway.load_config({"VLM_LOCATE": "1"}).vlm_locate is True
+
+
+def test_vlm_locate_not_asked_when_yolo_already_circled(monkeypatch):
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=True, vlm=locate_vlm(asked=asked)))
+    r.run([], 5).run([person()], 5).checkout(1).run([thing("umbrella", x=600, y=300)], SETTLE_SEC + 6)
+    assert "locate" not in r.out[0] and asked == []
+
+
 def test_rotate_back_maps_box_to_original_frame():
     """90도 돌린 사진(시계 방향)의 상자를 원래 방향으로 (YOLO_ROTATE, 11/16 수연: 누운 병)."""
     import numpy as np

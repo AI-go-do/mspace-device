@@ -100,6 +100,7 @@ class Config:
     vlm_rule: str = "or"                   # YOLO와 합치는 법: or(하나라도 남음이면 남음, 10판 1등) / and / vlm (VLM_RULE)
     vlm_side: int = 768                    # VLM에 보내기 전 사진 긴 변 크기 (VLM_SIDE, 채점과 같은 값)
     vlm_eq: bool = False                   # 어두운 사진을 밝게 펴서 보냄 (VLM_EQ=1)
+    vlm_locate: bool = False               # VLM만 찾아 동그라미가 없을 때 위치를 물어 사진에 그림 (VLM_LOCATE=1, 11/16)
     tidy_results: str | None = "eval/tidy/results.jsonl"  # 채점 기록. 같은 설정의 시험 점수를 core에 같이 보냄 (TIDY_RESULTS, off면 안 보냄)
     retrieve_recheck_min: int = 10         # 찾으러 온 QR(core retrieve-pass-minutes와 같은 값) 뒤 이만큼 지나 빈 방이면 다시 찍기
     tidy_photos: bool = False              # True면 정리 확인 때 빈 방 사진(입실 전·퇴실 뒤·3시간 뒤)을 core로 올린다 (Q-27)
@@ -165,6 +166,7 @@ def load_config(env=None):
         vlm_rule=(env.get("VLM_RULE") or Config.vlm_rule).strip().lower(),
         vlm_side=parse_number(env, "VLM_SIDE", Config.vlm_side, 64, 4096, int),
         vlm_eq=env.get("VLM_EQ") == "1",
+        vlm_locate=env.get("VLM_LOCATE") == "1",
         tidy_photos=env.get("TIDY_PHOTOS") == "1",
         retrieve_recheck_min=parse_number(env, "RETRIEVE_RECHECK_MIN", Config.retrieve_recheck_min, 1, 180, int),
         tidy_results=None if env.get("TIDY_RESULTS", "").strip().lower() == "off"
@@ -877,8 +879,10 @@ def make_vlm(config):
         print(f"VLM_RULE은 {', '.join(vlm_check.RULES)} 중 하나예요. or로 해요: {rule!r}")
         rule = "or"
     vlm = vlm_check.VlmCheck(config.vlm_url, rule=rule, side=config.vlm_side, eq=config.vlm_eq,
-                             timeout=vlm_check.GATEWAY_TIMEOUT)
+                             timeout=vlm_check.GATEWAY_TIMEOUT, locate=config.vlm_locate)
     print(f"정리 확인: VLM에게 한 번 더 물어요 ({vlm.model or '모델 이름 못 읽음'}, 규칙 {vlm.rule}, 퇴실 뒤 30초쯤 더 걸림, {vlm.timeout}초 넘으면 YOLO 결과만)")
+    if vlm.locate:
+        print("정리 확인: 동그라미가 없는데 VLM이 \"있음\"이면 위치를 한 번 더 물어 사진에 그려요 (VLM_LOCATE=1, TIDY_PHOTOS=1일 때만)")
     return vlm
 
 

@@ -487,3 +487,14 @@ def test_marks_3_crops_the_change_the_circle_sits_in():
 def test_marks_setting_accepts_3(monkeypatch):
     monkeypatch.setattr(vc, "model_name", lambda url, timeout=10: "m")
     assert vc.from_env({"VLM_URL": "http://127.0.0.1:8091", "VLM_MARKS": "3"}).marks == "3"
+
+
+def test_parse_boxes_reads_bbox_2d_and_skips_bad_ones():
+    text = '```json\n[{"bbox_2d": [100, 200, 300, 500], "label": "cup"}, {"bbox_2d": [5, 5, 5, 9]},' \
+           ' {"bbox_2d": [900, 900, 1200, 800]}]\n```'
+    assert vc.parse_boxes(text, 1280, 720) == [(128.0, 144.0, 256.0, 216.0), (1152.0, 576.0, 128.0, 72.0)]
+    assert vc.parse_boxes("[]", 1280, 720) == [] and vc.parse_boxes(None, 1280, 720) == []
+
+
+def test_from_env_reads_vlm_locate():
+    assert vc.from_env({"VLM_URL": "http://127.0.0.1:1", "VLM_LOCATE": "1"}).locate is True

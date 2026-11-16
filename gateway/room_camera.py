@@ -232,6 +232,24 @@ def detect_desk(detect, frame, area):
     return [Detection(d.label, d.score, (d.box[0] + x, d.box[1] + y, d.box[2], d.box[3])) for d in found]
 
 
+def rotate_back(box, height):
+    """90도 시계 방향으로 돌린 사진의 상자 → 원래 사진의 상자. height = 원래 사진 높이."""
+    bx, by, bw, bh = box
+    return (by, height - (bx + bw), bh, bw)
+
+
+def detect_rotated(detect, frame, grid=2):
+    """사진을 90도 돌려 한 번 더 찾는다 (YOLO_ROTATE, 11/16 수연: 누운 병). 옆으로 누운 병이 돌린 사진에선 서 있어 보인다.
+
+    사람은 빼고(인원 세기는 원래 방향만) 물건만 원래 방향 상자로 돌려준다.
+    """
+    import cv2
+    h = frame.shape[0]
+    turned = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    return [Detection(d.label, d.score, rotate_back(d.box, h))
+            for d in detect_tiled(detect, turned, grid) if d.label != "person"]
+
+
 def merge(base, extra):
     """두 결과를 합친다. 이미 찾은 같은 물건(같은 이름, 절반 넘게 겹침)은 한 번만 센다."""
     kept = list(base)
@@ -301,8 +319,9 @@ class YoloDetector:
     """
     finds_objects = True
 
-    def __init__(self, model_path, size=640, desk_area=None, floor_area=None, tile_grid=TILE_GRID):
+    def __init__(self, model_path, size=640, desk_area=None, floor_area=None, tile_grid=TILE_GRID, rotate=False):
         import cv2
+        self.rotate = rotate  # YOLO_ROTATE: 정리 확인 때 90도 돌린 사진으로도 한 번 더 찾는다
         self.cv2 = cv2
         self.size = size
         self.tile_grid = tile_grid  # 정리 확인 때 화면 전체를 몇 줄로 자르나 (책상 확대는 늘 4조각)
@@ -346,6 +365,8 @@ class YoloDetector:
         for area in (self.desk_area, self.floor_area):
             if area:
                 found = merge(found, detect_desk(self.detect, frame, area))
+        if getattr(self, "rotate", False):
+            found = merge(found, detect_rotated(self.detect, frame, getattr(self, "tile_grid", TILE_GRID)))
         return found
 
 
@@ -1306,7 +1327,7 @@ def yolo_threads(env=None):
     return max(0, n)
 
 
-def make_detector(model_path, desk_area=None, floor_area=None, tile_grid=TILE_GRID):
+def make_detector(model_path, desk_area=None, floor_area=None, tile_grid=TILE_GRID, rotate=False):
     if model_path:
         print("인원 세기: YOLO 모델", model_path)
         if tile_grid != TILE_GRID:
@@ -1315,7 +1336,9 @@ def make_detector(model_path, desk_area=None, floor_area=None, tile_grid=TILE_GR
             print("정리 확인: 책상 부분(DESK_AREA) %.2f,%.2f,%.2f,%.2f도 확대해서 봐요" % tuple(desk_area))
         if floor_area:
             print("정리 확인: 바닥 부분(FLOOR_AREA) %.2f,%.2f,%.2f,%.2f도 확대해서 봐요" % tuple(floor_area))
-        return YoloDetector(model_path, desk_area=desk_area, floor_area=floor_area, tile_grid=tile_grid)
+        if rotate:
+            print("정리 확인: 사진을 90도 돌려서도 한 번 더 봐요 (YOLO_ROTATE, 누운 물건)")
+        return YoloDetector(model_path, desk_area=desk_area, floor_area=floor_area, tile_grid=tile_grid, rotate=rotate)
     print("인원 세기: 모델 파일이 없어 OpenCV 기본 사람 찾기(HOG)를 써요. 정리 확인은 꺼져요 (YOLO_MODEL 참고)")
     return HogPersonDetector()
 

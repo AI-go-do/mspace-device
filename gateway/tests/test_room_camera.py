@@ -812,7 +812,7 @@ def test_start_room_camera(monkeypatch):
     class Det:
         finds_objects = False
 
-    monkeypatch.setattr(room_camera, "make_detector", lambda path, desk=None, floor=None, grid=2: Det())
+    monkeypatch.setattr(room_camera, "make_detector", lambda path, desk=None, floor=None, grid=2, rotate=False: Det())
     monkeypatch.setattr(room_camera, "open_camera", lambda dev: "cam")
 
     def fake_run(watcher, cam, detector, push, pir_now, on_frame=None, preview=None, send_check=None,
@@ -835,7 +835,7 @@ def test_start_room_camera_uses_checkout_mode_when_sending(monkeypatch):
     class Det:
         finds_objects = True
 
-    monkeypatch.setattr(room_camera, "make_detector", lambda path, desk=None, floor=None, grid=2: Det())
+    monkeypatch.setattr(room_camera, "make_detector", lambda path, desk=None, floor=None, grid=2, rotate=False: Det())
     monkeypatch.setattr(room_camera, "open_camera", lambda dev: "cam")
     monkeypatch.setattr(gateway.SensorSender, "start", lambda self: self)
     monkeypatch.setattr(gateway.CheckoutPoller, "start", lambda self: polled.append(self.url) or self)
@@ -1533,7 +1533,7 @@ def test_start_room_camera_turns_on_photo_sender(monkeypatch):
     class Det:
         finds_objects = True
 
-    monkeypatch.setattr(room_camera, "make_detector", lambda path, desk=None, floor=None, grid=2: Det())
+    monkeypatch.setattr(room_camera, "make_detector", lambda path, desk=None, floor=None, grid=2, rotate=False: Det())
     monkeypatch.setattr(room_camera, "open_camera", lambda dev: "cam")
     monkeypatch.setattr(gateway.SensorSender, "start", lambda self: self)
     monkeypatch.setattr(gateway.CheckoutPoller, "start", lambda self: self)
@@ -1726,3 +1726,29 @@ def test_check_message_shows_yolo_score_per_item():
     msg = check_message({"roomId": 1, "status": "LEFT_ITEMS", "leftItems": {"cell phone": 1, "handbag": 1},
                          "trash": {"unknown": 1}, "confidence": {"cell phone": [0.72], "handbag": [0.6], "unknown": [None]}})
     assert "휴대폰 72%" in msg and "손가방 60%" in msg and "점수 없음" in msg
+
+
+def test_rotate_back_maps_box_to_original_frame():
+    """90도 돌린 사진(시계 방향)의 상자를 원래 방향으로 (YOLO_ROTATE, 11/16 수연: 누운 병)."""
+    import numpy as np
+    import cv2
+    frame = np.zeros((100, 200, 3), np.uint8)
+    frame[10:30, 50:120] = 255  # 원래 사진: x 50~120, y 10~30 (가로로 누운 물건)
+    turned = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+    ys, xs = np.where(turned[:, :, 0] > 0)
+    box = (xs.min(), ys.min(), xs.max() - xs.min() + 1, ys.max() - ys.min() + 1)
+    assert room_camera.rotate_back(box, 100) == (50, 10, 70, 20)
+
+
+def test_detect_rotated_drops_people_and_returns_original_boxes():
+    import numpy as np
+    frame = np.zeros((100, 200, 3), np.uint8)
+
+    def detect(img):
+        if img.shape[:2] == (200, 100):  # 돌린 사진 전체
+            return [room_camera.Detection("bottle", 0.6, (70, 50, 20, 70)),
+                    room_camera.Detection("person", 0.9, (0, 0, 50, 50))]
+        return []
+
+    found = room_camera.detect_rotated(detect, frame)
+    assert [(d.label, d.box) for d in found] == [("bottle", (50, 10, 70, 20))]

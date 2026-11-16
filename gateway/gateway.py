@@ -84,6 +84,7 @@ class Config:
     preview_host: str = "127.0.0.1"        # 화면 보기를 열 주소. 맥에서 보려면 Tailscale IP (전체 공개 0.0.0.0은 피함)
     yolo_model: str | None = None          # YOLO ONNX 모델 파일. 없으면 사람만 세는 기본 방식(HOG)
     desk_area: tuple | None = None         # 책상 부분 (x1, y1, x2, y2) 화면 비율. 정리 확인 때 책상만 확대해서 한 번 더 본다
+    yolo_rotate: bool = False              # 정리 확인 때 90도 돌린 사진으로도 찾기 (YOLO_ROTATE=1, 누운 병)
     tile_grid: int = 2                     # 정리 확인 때 화면을 몇 줄로 잘라 보나 (TILE_GRID, 2 = 4조각, 3 = 9조각)
     floor_area: tuple | None = None        # 바닥 부분 (x1, y1, x2, y2) 화면 비율. 정리 확인 때 바닥도 확대해서 한 번 더 본다
     desk_photo: bool = False               # True면 깨끗한 책상 사진(사람 0명일 때)을 젯슨에만 두고 퇴실 뒤 책상과 비교
@@ -150,6 +151,7 @@ def load_config(env=None):
         desk_area=parse_desk_area(env.get("DESK_AREA", "")),
         floor_area=parse_desk_area(env.get("FLOOR_AREA", ""), "FLOOR_AREA"),
         tile_grid=parse_number(env, "TILE_GRID", Config.tile_grid, 2, 4, int),
+        yolo_rotate=env.get("YOLO_ROTATE") == "1",
         desk_photo=env.get("DESK_PHOTO") == "1",
         desk_thresh=parse_number(env, "DESK_THRESH", Config.desk_thresh, 1, 255, int),
         desk_min_area=parse_number(env, "DESK_MIN_AREA", Config.desk_min_area, 0.0, 0.3, float),
@@ -885,7 +887,8 @@ def start_room_camera(config, sensors):
     import room_camera  # 켤 때만 불러온다 (OpenCV는 젯슨에만 있으면 됨)
     room = config.room_camera_room
     CAMERA_ROOMS[room] = time.monotonic()  # 켤 때 한 번 잡고, 이후 사진을 읽을 때마다 새로 적는다
-    detector = room_camera.make_detector(config.yolo_model, config.desk_area, config.floor_area, config.tile_grid)
+    detector = room_camera.make_detector(config.yolo_model, config.desk_area, config.floor_area, config.tile_grid,
+                                         rotate=config.yolo_rotate)
     on_checkout = sensors is not None  # 서버로 보내는 중이면 "퇴실하면 확인", 아니면(연습) "30초 빈 방"
     desk, labeler = desk_compare(config, detector)
     entry_desk = None

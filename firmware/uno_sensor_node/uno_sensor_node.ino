@@ -8,7 +8,6 @@
 //   LED 빨강    : D13 -> 220Ω -> LED -> GND
 //   PIR(SR501)  : VCC -> 5V, GND -> GND, OUT -> D2
 //   조도(CDS)   : 5V -> CDS -> A0 -> 10kΩ -> GND  (CDS와 10kΩ 사이를 A0에)
-// (레이더는 ESP32 쪽에 단다: firmware/esp32_room_node)
 
 #include <EEPROM.h>
 

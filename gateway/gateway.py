@@ -325,7 +325,7 @@ class HttpVerifier:
         return None
 
 
-# ---------- 재실 이벤트 전송 (ESP32 sender.cpp와 같은 규칙) ----------
+# ---------- 재실 이벤트 전송 ----------
 
 SENSOR_QUEUE_MAX = 360   # 끊긴 동안 모아 둘 이벤트 수 (10초마다 1개 → 약 1시간). 넘치면 가장 오래된 것부터 버린다
 SENSOR_DROP = {400, 409, 413, 422}  # 이 이벤트 자체의 형식 문제 → 다시 보내도 같아서 버린다
@@ -616,7 +616,7 @@ def occupancy_body(event, now=None):
     """우노 재실 줄을 core 형식(docs/sensor-events-api.md 2-1장)으로 바꾼다.
 
     우노에는 시계가 없어서 observedAt은 게이트웨이가 받은 시각(한국 시각)으로 붙인다.
-    occupied는 지금은 PIR 하나로 정한다. 레이더가 붙으면 "하나라도 있음이면 있음"(FR-DEV-103)으로 합친다.
+    occupied는 PIR 값이다 (USE_PIR=1일 때만 씀. 기본은 방 안 카메라 사람 수).
     """
     now = now or datetime.now(KST)
     return {

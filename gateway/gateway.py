@@ -100,6 +100,7 @@ class Config:
     vlm_rule: str = "or"                   # YOLO와 합치는 법: or(하나라도 남음이면 남음, 10판 1등) / and / vlm (VLM_RULE)
     vlm_side: int = 768                    # VLM에 보내기 전 사진 긴 변 크기 (VLM_SIDE, 채점과 같은 값)
     vlm_eq: bool = False                   # 어두운 사진을 밝게 펴서 보냄 (VLM_EQ=1)
+    vlm_marks: str = ""                    # 동그라미마다 그 자리만 잘라 한 번 더 물음: "1" 그 자리만 / "3" 겹치는 달라진 곳까지 (VLM_MARKS, 11/16)
     vlm_locate: bool = False               # VLM만 찾아 동그라미가 없을 때 위치를 물어 사진에 그림 (VLM_LOCATE=1, 11/16)
     tidy_results: str | None = "eval/tidy/results.jsonl"  # 채점 기록. 같은 설정의 시험 점수를 core에 같이 보냄 (TIDY_RESULTS, off면 안 보냄)
     retrieve_recheck_min: int = 10         # 찾으러 온 QR(core retrieve-pass-minutes와 같은 값) 뒤 이만큼 지나 빈 방이면 다시 찍기
@@ -166,6 +167,7 @@ def load_config(env=None):
         vlm_rule=(env.get("VLM_RULE") or Config.vlm_rule).strip().lower(),
         vlm_side=parse_number(env, "VLM_SIDE", Config.vlm_side, 64, 4096, int),
         vlm_eq=env.get("VLM_EQ") == "1",
+        vlm_marks=parse_vlm_marks(env),
         vlm_locate=env.get("VLM_LOCATE") == "1",
         tidy_photos=env.get("TIDY_PHOTOS") == "1",
         retrieve_recheck_min=parse_number(env, "RETRIEVE_RECHECK_MIN", Config.retrieve_recheck_min, 1, 180, int),
@@ -866,6 +868,15 @@ def desk_compare(config, detector):
             room_camera.make_labeler(detector, config.label_model))
 
 
+def parse_vlm_marks(env):
+    """VLM_MARKS는 1 또는 3 (비우면 끔). 잘못 적으면 끄고 알린다 (게이트웨이는 멈추지 않음)."""
+    marks = (env.get("VLM_MARKS") or "").strip()
+    if marks and marks not in ("1", "3"):
+        print(f"VLM_MARKS는 1 또는 3이에요 (끄려면 비워요). 넓혀 다시 묻기를 꺼요: {marks!r}")
+        return ""
+    return marks
+
+
 def make_vlm(config):
     """VLM_URL이 있으면 VLM 확인을 만든다 (10판). llama-server는 젯슨 안(127.0.0.1)에서만 받는다."""
     if not config.vlm_url:
@@ -879,8 +890,12 @@ def make_vlm(config):
         print(f"VLM_RULE은 {', '.join(vlm_check.RULES)} 중 하나예요. or로 해요: {rule!r}")
         rule = "or"
     vlm = vlm_check.VlmCheck(config.vlm_url, rule=rule, side=config.vlm_side, eq=config.vlm_eq,
-                             timeout=vlm_check.GATEWAY_TIMEOUT, locate=config.vlm_locate)
+                             timeout=vlm_check.GATEWAY_TIMEOUT, locate=config.vlm_locate,
+                             marks=config.vlm_marks or False)
     print(f"정리 확인: VLM에게 한 번 더 물어요 ({vlm.model or '모델 이름 못 읽음'}, 규칙 {vlm.rule}, 퇴실 뒤 30초쯤 더 걸림, {vlm.timeout}초 넘으면 YOLO 결과만)")
+    if vlm.marks:
+        how = "겹치는 달라진 곳까지 넓혀" if vlm.marks == "3" else "그 자리만 잘라"
+        print(f"정리 확인: 동그라미마다 {how} VLM에게 한 번 더 물어요 (VLM_MARKS={vlm.marks}, TIDY_PHOTOS=1일 때만, 한 곳에 몇 초 더)")
     if vlm.locate:
         print("정리 확인: 동그라미가 없는데 VLM이 \"있음\"이면 위치를 한 번 더 물어 사진에 그려요 (VLM_LOCATE=1, TIDY_PHOTOS=1일 때만)")
     return vlm

@@ -1813,6 +1813,115 @@ def test_vlm_locate_not_asked_when_yolo_already_circled(monkeypatch):
     assert "locate" not in r.out[0] and asked == []
 
 
+# ---- 넓혀 다시 묻기 (VLM_MARKS=1/3, 11/16 수연: 채점 코드에만 있던 2단계를 게이트웨이에도) ----
+
+def marks_vlm(mark="NO", whole="NO", marks="3", asked=None, locate=False, where="[]"):
+    import vlm_check as vc
+
+    def send(url, body):
+        prompt = body["messages"][0]["content"][-1]["text"]
+        if asked is not None:
+            asked.append(prompt)
+        if prompt == vc.MARK_PROMPT:
+            if isinstance(mark, Exception):
+                raise mark
+            return (mark, 0.8 if mark == "YES" else 0.1)
+        if prompt == vc.LOCATE_PROMPT:
+            return where
+        return (whole, 0.9 if whole == "YES" else 0.2)
+    return vc.VlmCheck("http://127.0.0.1:1", send=send, marks=marks, locate=locate)
+
+
+def umbrella_check(vlm, photos=True):
+    import vlm_check as vc
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=photos, vlm=vlm))
+    r.run([], 5).run([person()], 5).checkout(1).run([thing("umbrella", x=600, y=300)], SETTLE_SEC + 6)
+    check = r.out[0]
+    pair = check.pop("vlmPhotos")
+    sent, got = [], {}
+    room_camera.ask_vlm_then_finish(r.w, check, pair, None, sent.append, lambda b: got.update({b["phase"]: b["jpg"]}))
+    check["photos"] = got
+    return check, sent
+
+
+def test_vlm_marks_drops_circle_vlm_says_no_then_asks_whole_photo(monkeypatch):
+    """동그라미 자리만 잘라 물어 "없음"이면 빼고(깨끗함), 그다음 사진 전체를 묻는다 (채점 judge와 같은 순서)."""
+    import vlm_check as vc
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    check, sent = umbrella_check(marks_vlm("NO", "NO", asked=asked))
+    assert asked == [vc.MARK_PROMPT, vc.PROMPT]
+    assert check["markStatus"] == "LEFT_ITEMS" and check["markCleared"] and check["status"] == "CLEAN"
+    assert sent[0]["result"] == "CLEAN" and "markAsk" not in check
+    assert not red_near(check["photos"]["FIRST"], 640, 360, r=360)  # 빠진 동그라미는 사진에서도 지움
+
+
+def test_vlm_marks_keeps_circle_vlm_says_yes(monkeypatch):
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    check, sent = umbrella_check(marks_vlm("YES", "NO"))
+    assert check["status"] == "LEFT_ITEMS" and check["markVotes"][0]["new"] is True and not check.get("markCleared")
+    assert sent[0]["result"] == "LEFT_ITEMS"
+
+
+def test_vlm_marks_cleared_but_whole_photo_yes_follows_or_rule(monkeypatch):
+    """동그라미는 다 빠졌어도 사진 전체 VLM이 "있음"이면 or 규칙대로 남음 (채점과 같음). 위치 묻기도 켜져 있으면 묻는다."""
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    check, sent = umbrella_check(marks_vlm("NO", "YES", locate=True, where='[{"bbox_2d": [450, 400, 550, 500]}]'))
+    assert check["markCleared"] and check["status"] == "NEEDS_CLEANING" and check["vlmMarks"] == 1
+    assert red_near(check["photos"]["FIRST"], 640, 324, r=80)
+
+
+def test_vlm_marks_error_keeps_first_stage_result(monkeypatch):
+    import vlm_check as vc
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    check, sent = umbrella_check(marks_vlm(TimeoutError(), "NO", asked=asked))
+    assert "markVotes" not in check and check["status"] == "LEFT_ITEMS" and asked[-1] == vc.PROMPT
+    assert len(sent) == 1
+
+
+def test_vlm_marks_off_by_default_and_needs_photos(monkeypatch):
+    import vlm_check as vc
+    monkeypatch.setattr(room_camera, "safe_log", lambda *a: None)
+    asked = []
+    umbrella_check(marks_vlm(marks=False, asked=asked))
+    assert vc.MARK_PROMPT not in asked
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=False, vlm=marks_vlm()))
+    r.run([], 5).run([person()], 5).checkout(1).run([thing("umbrella", x=600, y=300)], SETTLE_SEC + 6)
+    assert "markAsk" not in r.out[0]  # 입실 전 사진(TIDY_PHOTOS)이 없으면 자를 사진이 없다
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=False, vlm=marks_vlm()))
+    r.run([], 5).run([person()], 5)
+    r.w.entry["jpg"] = b"saved"  # TIDY_PHOTOS=1 때 저장한 입실 전 사진이 남아 있어도 (load_entry)
+    r.checkout(1).run([thing("umbrella", x=600, y=300)], SETTLE_SEC + 6)
+    assert "markAsk" not in r.out[0]
+    assert gateway.load_config({}).vlm_marks == ""
+    assert gateway.load_config({"VLM_MARKS": "3"}).vlm_marks == "3"
+    assert gateway.load_config({"VLM_MARKS": "2"}).vlm_marks == ""  # 잘못 적으면 끔
+
+
+def test_ask_marks_widens_to_touching_changes_when_3():
+    """3이면 동그라미와 겹치는 달라진 곳까지 넓혀 자르고, 1이면 동그라미 자리만."""
+    import types
+    import cv2
+    shown = []
+    for marks in ("1", "3"):
+        vlm = marks_vlm("YES", marks=marks)
+        vlm.ask_mark = lambda b, a, box, out=shown: out.append(box) or (True, 1.0, 0.8)
+        w = types.SimpleNamespace(vlm=vlm, room_id=1, photos=False)
+        check = {"status": "LEFT_ITEMS", "trash": {}, "leftItems": {"umbrella": 1}, "confidence": {}}
+        jpg = cv2.imencode(".jpg", FRAME)[1].tobytes()
+        room_camera.ask_marks(w, check, jpg, FRAME, [(100, 100, 50, 50)], [(130, 130, 100, 100)])
+    assert shown == [(100, 100, 50, 50), (100, 100, 130, 130)]
+
+
+def test_setup_key_tells_vlm_marks_apart():
+    import model_score
+    on = gateway.load_config({"VLM_URL": "http://127.0.0.1:1", "VLM_MARKS": "3"})
+    off = gateway.load_config({"VLM_URL": "http://127.0.0.1:1"})
+    assert model_score.setup_key(on) != model_score.setup_key(off)
+    assert model_score.setup_key(gateway.load_config({})) == model_score.setup_key(gateway.load_config({"VLM_MARKS": "3"}))
+
+
 def test_rotate_back_maps_box_to_original_frame():
     """90도 돌린 사진(시계 방향)의 상자를 원래 방향으로 (YOLO_ROTATE, 11/16 수연: 누운 병)."""
     import numpy as np

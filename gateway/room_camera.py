@@ -927,6 +927,17 @@ class RoomWatcher:
                     check["locate"] = (self.entry["jpg"], photo().copy())
                 except Exception as e:  # 못 만들어도 정리 확인은 그대로
                     print(f"위치 묻기용 사진을 못 만들었어요 ({e.__class__.__name__}). 동그라미 없이 보내요")
+            if (getattr(self.vlm, "marks", False) and self.photos and check["status"] != "CLEAN" and self.last_marks
+                    and self.entry.get("jpg")):
+                # VLM_MARKS (2단계, 11/16 수연): 동그라미마다 그 자리만 잘라 VLM에게 다시 묻는다 (채점 tidy_eval.judge와 같은 방법).
+                # 입실 전 사진(JPEG)·지금 화면·달라진 곳은 메모리에만 두고, 묻고 나면 버린다
+                try:
+                    frame = photo()
+                    changes = desk.changes(frame) if desk is not None else None  # 책상 사진은 아래에서 지워서 먼저
+                    check["markAsk"] = (self.entry["jpg"], frame.copy(), list(self.last_marks), changes)
+                    del frame
+                except Exception as e:  # 못 만들어도 정리 확인은 그대로
+                    print(f"넓혀 다시 묻기용 사진을 못 만들었어요 ({e.__class__.__name__}). 1단계 결과로 VLM에게 물어요")
         photos = {"FIRST": self.room_photo(photo, dets, seen, marks=self.last_marks), "ENTRY": self.entry.get("jpg") if self.photos else None}
         photos = {k: v for k, v in photos.items() if v}  # 퇴실 뒤 사진부터 (입실 전은 core가 아직 안 받을 수 있음)
         if photos:
@@ -1410,6 +1421,12 @@ def apply_vlm(check, new_item, rule, yes=None):
 def ask_vlm_then_finish(watcher, check, pair, log_path, send_check, send_photo):
     """VLM에게 묻고(따로 도는 스레드) 결과를 합친 뒤 보낸다. VLM이 안 되면 YOLO 결과 그대로 보낸다."""
     locate = check.pop("locate", None)  # 사진은 기록 파일에 안 남긴다
+    mark_ask = check.pop("markAsk", None)
+    if mark_ask:
+        ask_marks(watcher, check, *mark_ask)
+        if (check.get("markCleared") and getattr(watcher.vlm, "locate", False) and watcher.photos
+                and "photos" in check):  # 동그라미가 다 빠졌는데 VLM이 "있음"이면 위치를 물을 수 있게
+            locate = (mark_ask[0], mark_ask[1])
     try:
         new_item, seconds, yes = watcher.vlm.ask_jpeg(*pair)
         answer = {True: "새 물건 있음", False: "새 물건 없음", None: "못 알아들음"}[new_item]
@@ -1424,8 +1441,45 @@ def ask_vlm_then_finish(watcher, check, pair, log_path, send_check, send_photo):
             locate_marks(watcher, check, *locate)
     except Exception as e:  # 서버가 꺼졌거나 오래 걸림: 결과를 버리지 않고 YOLO 결과로 보낸다
         print(f"VLM에게 못 물었어요 ({e.__class__.__name__}). YOLO 결과만 보내요")
-    del pair, locate
+    del pair, locate, mark_ask
     finish_check(watcher, check, log_path, send_check, send_photo)
+
+
+def ask_marks(watcher, check, before_jpg, after, marks, changes):
+    """VLM_MARKS (2단계): 1단계가 친 동그라미마다 그 자리만 잘라 VLM에게 다시 묻고(3이면 겹치는 달라진 곳까지 넓혀서)
+    apply_mark_votes로 합친다. 퇴실 뒤 사진(FIRST)은 남은 동그라미만 다시 그린다. 못 물으면 1단계 결과 그대로."""
+    import vlm_check
+    vlm = watcher.vlm
+    if check["status"] == "CLEAN" or not marks:
+        return
+    try:
+        import cv2
+        import numpy as np
+        before = cv2.imdecode(np.frombuffer(before_jpg, np.uint8), cv2.IMREAD_COLOR)
+        if before is None:
+            raise ValueError("입실 전 사진을 못 읽음")
+        h, w = after.shape[:2]
+        if before.shape[:2] != (h, w):  # 동그라미는 지금 화면 좌표라 입실 전 사진을 같은 크기로
+            before = cv2.resize(before, (w, h), interpolation=cv2.INTER_AREA)
+        votes, seconds = [], 0.0
+        for box in marks:
+            shown = vlm_check.touching(box, changes) if str(vlm.marks) == "3" else box
+            new_item, mark_seconds, yes = vlm.ask_mark(before, after, shown)
+            votes.append((box, new_item, yes))
+            seconds += mark_seconds
+    except Exception as e:  # noqa: BLE001 - 한 곳이라도 못 물으면 다 버리고 1단계 결과 그대로 (반만 합치지 않게)
+        print(f"VLM에게 동그라미를 다시 못 물었어요 ({e.__class__.__name__}). 1단계 결과로 계속해요")
+        return
+    check["markStatus"] = check["status"]
+    apply_mark_votes(check, votes)
+    kept = [box for box, new_item, _ in votes if new_item is not False]
+    print(f"VLM 넓혀 다시 묻기 {watcher.room_id}번 방 예약 {check.get('reservationId')}: "
+          f"동그라미 {len(marks)}곳 중 {len(kept)}곳 남음 ({seconds:.0f}초)")
+    photos = check.get("photos") or {}
+    if "FIRST" in photos and len(kept) != len(marks):
+        jpg = photo_jpeg(draw_marks(after, kept))
+        if jpg:
+            photos["FIRST"] = jpg
 
 
 def locate_marks(watcher, check, before_jpg, after):

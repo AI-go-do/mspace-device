@@ -35,7 +35,7 @@
     <!-- D11~D4 비움: 키패드는 11/10에 뺌 (입실은 문 앞 카메라 QR) -->
     <text class="st" x="290" y="260" text-anchor="end" style="fill:#5b6b66">D11~D4 비움 (키패드 뺌)</text>
 
-    <!-- D3 비움: 레이더는 ESP32에 단다 (docs/wiring-esp32.png) -->
+    <!-- D3 비움 -->
 
     <!-- D2 PIR -->
     <rect x="60" y="440" width="120" height="60" rx="6" fill="none" stroke="#7a4fc0" stroke-width="2"/>

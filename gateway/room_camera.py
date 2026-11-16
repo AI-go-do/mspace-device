@@ -927,7 +927,7 @@ class RoomWatcher:
                     check["locate"] = (self.entry["jpg"], photo().copy())
                 except Exception as e:  # 못 만들어도 정리 확인은 그대로
                     print(f"위치 묻기용 사진을 못 만들었어요 ({e.__class__.__name__}). 동그라미 없이 보내요")
-            if (getattr(self.vlm, "marks", False) and check["status"] != "CLEAN" and self.last_marks
+            if (getattr(self.vlm, "marks", False) and self.photos and check["status"] != "CLEAN" and self.last_marks
                     and self.entry.get("jpg")):
                 # VLM_MARKS (2단계, 11/16 수연): 동그라미마다 그 자리만 잘라 VLM에게 다시 묻는다 (채점 tidy_eval.judge와 같은 방법).
                 # 입실 전 사진(JPEG)·지금 화면·달라진 곳은 메모리에만 두고, 묻고 나면 버린다

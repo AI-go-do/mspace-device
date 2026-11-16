@@ -1889,6 +1889,11 @@ def test_vlm_marks_off_by_default_and_needs_photos(monkeypatch):
     r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=False, vlm=marks_vlm()))
     r.run([], 5).run([person()], 5).checkout(1).run([thing("umbrella", x=600, y=300)], SETTLE_SEC + 6)
     assert "markAsk" not in r.out[0]  # 입실 전 사진(TIDY_PHOTOS)이 없으면 자를 사진이 없다
+    r = PhotoRoom(RoomWatcher(1, on_checkout=True, photos=False, vlm=marks_vlm()))
+    r.run([], 5).run([person()], 5)
+    r.w.entry["jpg"] = b"saved"  # TIDY_PHOTOS=1 때 저장한 입실 전 사진이 남아 있어도 (load_entry)
+    r.checkout(1).run([thing("umbrella", x=600, y=300)], SETTLE_SEC + 6)
+    assert "markAsk" not in r.out[0]
     assert gateway.load_config({}).vlm_marks == ""
     assert gateway.load_config({"VLM_MARKS": "3"}).vlm_marks == "3"
     assert gateway.load_config({"VLM_MARKS": "2"}).vlm_marks == ""  # 잘못 적으면 끔

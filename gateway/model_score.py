@@ -37,7 +37,7 @@ def setup_key(config, vlm=None):
             getattr(config, "desk_keep_small", 0.0), getattr(config, "desk_furniture_small", 0.0),
             getattr(config, "desk_furniture_seen", False),
             vlm, config.tile_grid,
-            (config.vlm_rule, config.vlm_side, config.vlm_eq) if vlm else None,
+            (config.vlm_rule, config.vlm_side, config.vlm_eq, getattr(config, "vlm_marks", "")) if vlm else None,
             getattr(config, "yolo_rotate", False))
 
 
